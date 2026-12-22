@@ -368,7 +368,7 @@ everywhere else, so a slow machine can't expire one by accident.
 4. **Worker tests.** Real threads: success, retry, permanent failure, a job that outlives three leases by heartbeat, a
    zombie whose effect rolls back, a lost lease that interrupts, shutdown, a handler that ignores the interrupt, an
    unknown type, slot discipline, `max_runtime`.
-5. **Concurrency tests.** 20,000 jobs and 16 workers, each job claimed once; five keys, 300 jobs and 12 workers, no
+5. **Concurrency tests.** 20,000 jobs and 16 workers, each job claimed once (W1.3); five keys, 300 jobs and 12 workers, no
    overlap; 16 threads enqueuing one key; three competing schedulers under each policy.
 6. **Chaos.** In the build: 12 workers, 3,000 jobs, a 1 s lease; per run of a handler about 2% vanish holding the claim,
    2% stall past the lease, 5% fail. Once with each kind of handler, then all eleven queries. The transactional and

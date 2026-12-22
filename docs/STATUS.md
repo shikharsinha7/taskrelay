@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W1.2 (the claim from Java)   Last updated: 2026-12-22
+Project: TaskRelay   Step: W1.3 (exclusive claims)   Last updated: 2026-12-22
 
 ## Checkpoint gates
 
@@ -26,8 +26,12 @@ Project: TaskRelay   Step: W1.2 (the claim from Java)   Last updated: 2026-12-22
 | P5 | `docs: add invariants and failure-mode tables` | done |
 | W1.1 | `feat(queue): enqueue with dedupe_key and enqueue_key` | done |
 | W1.2 | `feat(queue): claim with SKIP LOCKED, lease and fencing token` | done |
-| W1.3 | `test(queue): exclusive claims across 16 workers, attempt rows equal jobs` | next |
-| W2 | slot pool and poller, heartbeat, fenced completion, retry, reaper | |
+| W1.3 | `test(queue): exclusive claims across 16 workers, attempt rows equal jobs` | done |
+| W2.1 | `feat(worker): slot pool and poller that claims only for free slots` | next |
+| W2.2 | `feat(worker): heartbeat with lease-loss interruption and self-fencing` | |
+| W2.3 | `feat(worker): fenced completion for plain and transactional handlers` | |
+| W2.4 | `feat(retry): equal-jitter backoff, dead state and permanent failures` | |
+| W2.5 | `feat(reaper): requeue expired leases and count the crashed attempt` | |
 | W3 | zombie, graceful shutdown, dead-letter replay, invariant queries | |
 | W4 | chaos, mutants, API, the Compose `SIGKILL` run; tag `v0.1-core` | |
 | W5 | priorities, pause, cancel, serialization keys | |
@@ -64,15 +68,15 @@ Project: TaskRelay   Step: W1.2 (the claim from Java)   Last updated: 2026-12-22
 | 2026-12-22 | Build sandbox | W1.2: `./mvnw verify` in a clean folder with an empty Maven cache | 184 tests green (181 in the core, 3 in the app) |
 | 2026-12-22 | Build sandbox | W1.2: 37 mutants of the claim (24 in its two statements, 13 in `Claimer`) | 35 of 37 caught, one of them because it never stops looking for keyed jobs and the run times out. The 2 survivors are P4's: `ORDER BY` clauses the index satisfies anyway. Two more survived the first run and showed gaps in the tests: a worker with two queues could take more jobs than it had slots, and one with no free slot still took a connection. Both now have a test. A bug no mutant could show turned up on reading the code again: the queue and the kind of job both changed on every call, so with two queues one of them never had its keyed jobs first. `ClaimerTest.bothKindsOfEveryQueueGetTheirTurn` failed on it, and passes now |
 | 2026-12-22 | Build sandbox | W1.2: the claim's plan with 100,000 jobs waiting | 4 index pages to pick 5 jobs, as before the lease moved into the statement |
+| 2026-12-22 | Build sandbox | W1.3: `./mvnw verify` in a clean folder with an empty Maven cache | 185 tests green (182 in the core, 3 in the app) |
+| 2026-12-22 | Build sandbox | W1.3: `ExclusiveClaimTest` on its own, 4 times | green every time, 9 to 12 s: 20,000 jobs, 16 workers, each job claimed once |
+| 2026-12-22 | Build sandbox | W1.3: `ExclusiveClaimTest` alone against five broken claims | It fails without the row lock, without the attempt row and without counting the attempt, as it should. It passes with plain `FOR UPDATE` (correct, only slower) and with a token that repeats (each job is claimed once here); `ClaimStatementTest` catches those two |
 
 ## This step
 
-Done:      Claiming from Java. `Claimer` takes as many jobs as a worker has free slots, from all its queues, plain and
-           keyed jobs in turns. It tries again after losing a race for a key, and keeps what it has if the database
-           fails halfway. `ClaimedJob` is what a worker gets: the job, the token and the length of the lease.
-           The claim statements now read the lease length from the queue's row. The plan had workers re-read it every
-           few seconds.
-Next:      W1.3, sixteen workers and 20,000 jobs.
+Done:      `ExclusiveClaimTest`: sixteen workers empty a queue of 20,000 jobs together. Each job goes to exactly one of
+           them, and what each worker was told (job, worker, token) is what the database wrote down. Week 1 is finished.
+Next:      Week 2, the worker itself: W2.1, the slot pool and the poller.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
