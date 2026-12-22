@@ -4,12 +4,13 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.flywaydb.core.Flyway;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
 /**
- * A new, empty database on a real PostgreSQL 16. All tests of one JVM share a single container, started by the first
- * call; each caller gets a database of its own inside it. Separate databases matter here because the invariant
+ * A new database on a real PostgreSQL 16. All tests of one JVM share a single container, started by the first call;
+ * each caller gets a database of its own inside it. Separate databases matter here because the invariant
  * queries read whole tables, so another test's jobs would show up in them.
  *
  * <p>taskrelay-app's tests use this class too, through the core's test-jar.
@@ -33,6 +34,18 @@ public record TestDatabase(String url, String username, String password) {
         }
         String url = "jdbc:postgresql://" + server.getHost() + ":" + server.getFirstMappedPort() + "/" + name;
         return new TestDatabase(url, server.getUsername(), server.getPassword());
+    }
+
+    /** A new database with the core's tables in it. */
+    public static TestDatabase createMigrated() {
+        TestDatabase database = createEmpty();
+        database.flyway().migrate();
+        return database;
+    }
+
+    /** Flyway with its defaults: the migrations in db/migration on the classpath. */
+    public Flyway flyway() {
+        return Flyway.configure().dataSource(url, username, password).load();
     }
 
     public Connection connect() throws SQLException {

@@ -72,9 +72,17 @@ A worker never sleeps through a backoff.
 **Migrations.**
 
 - `V1__core.sql` in `taskrelay-core` (P3): all six tables, their indexes and constraints, `retry_delay()` and the
-  status trigger. It's the plan's checked schema with one addition, an index on `schedule_runs (job_id)`. Without it,
-  deleting a job makes PostgreSQL scan the whole slot table to clear the slot's link to that job: purging 2,000 jobs
-  with 100,000 slots recorded took 8.9 s in the build sandbox, and 13 ms with the index.
+  status trigger. It's the plan's checked schema with four changes, each made after reproducing the problem in the
+  build sandbox:
+  - An index on `schedule_runs (job_id)`. Without it, deleting a job makes PostgreSQL scan the whole slot table to
+    clear the slot's link to that job: purging 2,000 jobs with 100,000 slots recorded took 8.9 s, and 13 ms with the
+    index.
+  - An index on dead jobs. Listing 50 of them among a million finished jobs read the whole table (14,781 buffers,
+    70 ms); with the index, 2 buffers and 0.05 ms.
+  - `retry_delay()` caps the exponent, not only the result. 2^1024 overflows, and the error fails the whole statement,
+    so one job with that many attempts would have stopped the reaper for every other job.
+  - The lease CHECK refuses a partial lease on a job that isn't running. The plan's version accepted, say, a queued job
+    with a token but no expiry.
 - `V2__demo.sql` in `taskrelay-app`: the `default` queue and the tables the three demo handlers write to. The core stays
   free of demo tables.
 - A migration that has been committed is never edited. Changes go into a new file.

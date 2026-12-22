@@ -1,0 +1,103 @@
+package io.github.shikharsinha7.taskrelay.schema;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.github.shikharsinha7.taskrelay.support.TestDatabase;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+/**
+ * V1 applies cleanly and creates every table, index and trigger the design names. Whether each rule actually refuses
+ * bad data is tested one rule at a time in the other classes of this package. The indexes are listed here because
+ * losing one breaks no other test: the queue would still be correct, only slow.
+ */
+class MigrationTest {
+
+    private static TestDatabase database;
+    private static Connection connection;
+
+    @BeforeAll
+    static void migrate() throws SQLException {
+        database = TestDatabase.createMigrated();
+        connection = database.connect();
+    }
+
+    @AfterAll
+    static void disconnect() throws SQLException {
+        connection.close();
+    }
+
+    @Test
+    void versionOneIsAppliedAndNothingIsPending() {
+        var info = database.flyway().info();
+
+        assertThat(info.applied()).extracting(migration -> migration.getVersion().getVersion()).containsExactly("1");
+        assertThat(info.applied()[0].getState().isFailed()).isFalse();
+        assertThat(info.pending()).isEmpty();
+    }
+
+    @Test
+    void everyTableOfTheDesignExists() throws SQLException {
+        assertThat(strings("""
+                SELECT table_name FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name <> 'flyway_schema_history'
+                """))
+                .containsExactlyInAnyOrder(
+                        "queues", "jobs", "job_attempts", "workers", "schedules", "schedule_runs");
+    }
+
+    @Test
+    void everyIndexExistsWithItsColumnsAndCondition() throws SQLException {
+        // Primary keys and UNIQUE constraints are left out: other tests see those refuse duplicates.
+        assertThat(strings("""
+                SELECT replace(pg_get_indexdef(i.indexrelid), 'public.', '')
+                FROM pg_index i JOIN pg_class t ON t.oid = i.indrelid
+                WHERE t.relnamespace = 'public'::regnamespace AND t.relname <> 'flyway_schema_history'
+                  AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid AND c.contype IN ('p', 'u'))
+                """))
+                .containsExactlyInAnyOrder(
+                        "CREATE INDEX jobs_claim_plain_idx ON jobs USING btree (queue, priority DESC, run_at, id)"
+                                + " WHERE ((status = 'queued'::text) AND (serialization_key IS NULL))",
+                        "CREATE INDEX jobs_claim_keyed_idx ON jobs USING btree (queue, priority DESC, run_at, id)"
+                                + " WHERE ((status = 'queued'::text) AND (serialization_key IS NOT NULL))",
+                        "CREATE INDEX jobs_lease_idx ON jobs USING btree (lease_until)"
+                                + " WHERE (status = 'running'::text)",
+                        "CREATE UNIQUE INDEX jobs_dedupe_uq ON jobs USING btree (queue, dedupe_key)"
+                                + " WHERE ((dedupe_key IS NOT NULL)"
+                                + " AND (status = ANY (ARRAY['queued'::text, 'running'::text])))",
+                        "CREATE UNIQUE INDEX jobs_enqueue_key_uq ON jobs USING btree (queue, enqueue_key)"
+                                + " WHERE (enqueue_key IS NOT NULL)",
+                        "CREATE UNIQUE INDEX jobs_one_running_per_key_uq ON jobs USING btree (queue, serialization_key)"
+                                + " WHERE ((serialization_key IS NOT NULL) AND (status = 'running'::text))",
+                        "CREATE INDEX jobs_dead_idx ON jobs USING btree (queue, id) WHERE (status = 'dead'::text)",
+                        "CREATE INDEX jobs_finished_idx ON jobs USING btree (finished_at)"
+                                + " WHERE (finished_at IS NOT NULL)",
+                        "CREATE INDEX schedules_due_idx ON schedules USING btree (next_run_at) WHERE enabled",
+                        "CREATE INDEX schedule_runs_job_idx ON schedule_runs USING btree (job_id)"
+                                + " WHERE (job_id IS NOT NULL)");
+    }
+
+    @Test
+    void theStatusTriggerIsInstalledAndEnabled() throws SQLException {
+        // tgisinternal marks the triggers PostgreSQL creates for foreign keys. tgenabled 'O' means enabled.
+        assertThat(strings("""
+                SELECT tgrelid::regclass || '.' || tgname || ' ' || tgenabled::text FROM pg_trigger WHERE NOT tgisinternal
+                """))
+                .containsExactly("jobs.jobs_status_transitions O");
+    }
+
+    private static List<String> strings(String query) throws SQLException {
+        List<String> values = new ArrayList<>();
+        try (var statement = connection.createStatement(); var rows = statement.executeQuery(query)) {
+            while (rows.next()) {
+                values.add(rows.getString(1));
+            }
+        }
+        return values;
+    }
+}

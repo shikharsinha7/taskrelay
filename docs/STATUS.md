@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: P2 (scaffold)   Last updated: 2026-12-22
+Project: TaskRelay   Step: P3 (the V1 migration)   Last updated: 2026-12-22
 
 ## Checkpoint gates
 
@@ -21,8 +21,8 @@ Project: TaskRelay   Step: P2 (scaffold)   Last updated: 2026-12-22
 |---|---|---|
 | P1 | `docs: add TaskRelay design doc (schema, invariants, failure list)` | done |
 | P2 | `chore: scaffold two-module build with Flyway, Testcontainers and CI` | done |
-| P3 | `feat(db): add jobs, queues and attempts schema with lease, dedupe and status constraints` | next |
-| P4 | `test(db): schema and statement tests for claim, fencing, retry and reaping` | |
+| P3 | `feat(db): add jobs, queues and attempts schema with lease, dedupe and status constraints` | done |
+| P4 | `test(db): schema and statement tests for claim, fencing, retry and reaping` | next |
 | P5 | `docs: add invariants and failure-mode tables` | |
 | W1 | enqueue, claim, exclusive claims | |
 | W2 | slot pool and poller, heartbeat, fenced completion, retry, reaper | |
@@ -43,18 +43,25 @@ Project: TaskRelay   Step: P2 (scaffold)   Last updated: 2026-12-22
 | 2026-12-22 | Build sandbox | P2: `./mvnw verify` in a clean folder with an empty Maven cache | 5 tests green (2 in the core, 3 in the app) |
 | 2026-12-22 | Build sandbox | P2: a Spring dependency added to `taskrelay-core` in a copy | the build fails: "taskrelay-core must not depend on Spring" |
 | 2026-12-22 | Build sandbox | P2: image build, then `docker compose up` | both containers healthy, `/actuator/health` UP; with PostgreSQL stopped the API's healthcheck fails, as it should |
+| 2026-12-22 | GitHub Actions | CI run #1 (P2 commit) | green, 1 min 32 s |
+| 2026-12-22 | My laptop (WSL2, Ubuntu 24.04, JDK 25.0.5.1, Docker 29.6.2) | `./mvnw verify` on P2 | 5 tests green, 16.5 s |
+| 2026-12-22 | My laptop | `docker compose up --build -d --wait` on P2 | both containers healthy, `/actuator/health` UP |
+| 2026-12-22 | GitHub | P1 and P2 pushed; `main` compared with the P2 snapshot | identical |
+| 2026-12-22 | Build sandbox | The plan's `retry_delay` with 1,100 attempts, and the plan's reaper statement with one such job among the expired ones | `22003 value out of range: overflow`; the statement fails, and the other expired job stays stuck too. V1 caps the exponent |
+| 2026-12-22 | Build sandbox | The dead-letter list among 1,000,000 finished jobs | 14,781 buffers and 70 ms without an index on dead jobs; 2 buffers and 0.05 ms with one. Counting jobs by status for the metrics had the same problem (86 ms) |
+| 2026-12-22 | Build sandbox | P3: `./mvnw verify` in a clean folder with an empty Maven cache | 9 tests green (6 in the core, 3 in the app) |
+| 2026-12-22 | Build sandbox | P3: the P3 image started on a database volume left behind by P2 | V1 applied, six tables; the API healthy |
 
 ## This step
 
-Done:      Scaffold, on the versions LedgerCore ended up on: Java 25, Spring Boot 4.2.0, Maven 3.9.16 through the
-           wrapper, postgres:16.16. Two modules: `taskrelay-core` (no Spring, and the build enforces it) and
-           `taskrelay-app`. `TestDatabase` starts one PostgreSQL container per module's test run and gives each test
-           class a database of its own; the app's tests use it through the core's test-jar. Dockerfile, Compose with
-           PostgreSQL and the API, CI (tests, then image build).
-           Compose runs one app container for now, the API. The plan's worker containers arrive with the worker.
-           Flyway logs "No migrations found" until P3 adds V1.
-Next:      P3, the V1 migration.
+Done:      V1: six tables, ten indexes (besides primary keys and UNIQUE constraints), `retry_delay()` and the status
+           trigger. It's the plan's schema with four changes, listed in design.md section 3. `MigrationTest` checks that
+           it applies and that every table, index and trigger is there. From here on V1 is never edited; changes go
+           into a new migration.
+           The demo migration (V2, in the app) comes with the demo handlers in week 2.
+           CI no longer cancels a commit's build on `main` when the next commit is pushed.
+Next:      P4, the statements and one test per rule and per statement.
 Blocked:   Nothing.
-Not run yet: CI on GitHub; `./mvnw verify` and `docker compose up` on my laptop (checkpoint after P2).
+Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
            concurrency limits per type, LedgerCore's webhooks on TaskRelay).

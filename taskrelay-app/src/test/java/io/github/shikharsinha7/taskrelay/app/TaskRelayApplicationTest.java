@@ -14,7 +14,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
-/** The scaffold works: the app starts against a real PostgreSQL 16, Flyway is wired in, and health answers UP. */
+/** The app starts against a real PostgreSQL 16, Flyway applies the core's migration, and health answers UP. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import(TestDatabaseConfiguration.class)
 class TaskRelayApplicationTest {
@@ -38,10 +38,11 @@ class TaskRelayApplicationTest {
     }
 
     @Test
-    void flywayMigratesFromTheMigrationFolder() {
-        assertThat(flyway.getConfiguration().getLocations())
-                .extracting(Object::toString)
-                .containsExactly("classpath:db/migration");
+    void flywayAppliesTheMigrationThatComesWithTheCore() {
+        assertThat(flyway.info().applied())
+                .extracting(migration -> migration.getVersion().getVersion())
+                .containsExactly("1");
+        assertThat(jdbc.sql("SELECT count(*) FROM jobs").query(Long.class).single()).isZero();
     }
 
     @Test
