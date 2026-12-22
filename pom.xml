@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <!-- The parent only supplies versions and plugin settings. It puts no Spring code on anyone's classpath:
+         taskrelay-core has none, and its build fails if some gets in. -->
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>4.2.0</version>
+        <relativePath/>
+    </parent>
+
+    <groupId>io.github.shikharsinha7</groupId>
+    <artifactId>taskrelay</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+    <packaging>pom</packaging>
+    <name>TaskRelay</name>
+    <description>Durable job queue and cron scheduler on PostgreSQL</description>
+    <url>https://github.com/shikharsinha7/taskrelay</url>
+
+    <modules>
+        <module>taskrelay-core</module>
+        <module>taskrelay-app</module>
+    </modules>
+
+    <properties>
+        <java.version>25</java.version>
+        <!-- Tests run in UTC, like the service. The JDBC driver sends the JVM's zone to PostgreSQL, and the
+             postgres:16 image (Debian trixie) refuses legacy names such as Asia/Calcutta, which WSL often uses. -->
+        <!-- EnableDynamicAgentLoading: Mockito (in spring-boot-starter-test) attaches an agent at runtime; JDK 21+ warns. -->
+        <argLine>-Duser.timezone=UTC -XX:+EnableDynamicAgentLoading</argLine>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>io.github.shikharsinha7</groupId>
+                <artifactId>taskrelay-core</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.shikharsinha7</groupId>
+                <artifactId>taskrelay-core</artifactId>
+                <version>${project.version}</version>
+                <type>test-jar</type>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+</project>

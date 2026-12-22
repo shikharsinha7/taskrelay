@@ -1,0 +1,53 @@
+package io.github.shikharsinha7.taskrelay.support;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
+
+/**
+ * A new, empty database on a real PostgreSQL 16. All tests of one JVM share a single container, started by the first
+ * call; each caller gets a database of its own inside it. Separate databases matter here because the invariant
+ * queries read whole tables, so another test's jobs would show up in them.
+ *
+ * <p>taskrelay-app's tests use this class too, through the core's test-jar.
+ */
+public record TestDatabase(String url, String username, String password) {
+
+    /** Same tag as docker-compose.yml, so tests and the local stack run the same server. */
+    public static final String POSTGRES_IMAGE = "postgres:16.16";
+
+    private static final AtomicInteger NEXT = new AtomicInteger(1);
+
+    public static TestDatabase createEmpty() {
+        PostgreSQLContainer server = Server.CONTAINER;
+        String name = "test_" + NEXT.getAndIncrement();
+        try (var connection = DriverManager.getConnection(
+                        server.getJdbcUrl(), server.getUsername(), server.getPassword());
+                var statement = connection.createStatement()) {
+            statement.execute("CREATE DATABASE " + name);
+        } catch (SQLException e) {
+            throw new IllegalStateException("could not create database " + name, e);
+        }
+        String url = "jdbc:postgresql://" + server.getHost() + ":" + server.getFirstMappedPort() + "/" + name;
+        return new TestDatabase(url, server.getUsername(), server.getPassword());
+    }
+
+    public Connection connect() throws SQLException {
+        return DriverManager.getConnection(url, username, password);
+    }
+
+    /** Started when first used. Nothing stops it: Testcontainers removes the container when the JVM ends. */
+    private static final class Server {
+
+        static final PostgreSQLContainer CONTAINER = new PostgreSQLContainer(DockerImageName.parse(POSTGRES_IMAGE))
+                // fsync off only because test data is thrown away
+                .withCommand("postgres", "-c", "fsync=off", "-c", "deadlock_timeout=200ms", "-c", "max_connections=200");
+
+        static {
+            CONTAINER.start();
+        }
+    }
+}

@@ -1,0 +1,56 @@
+# docker-compose.yml
+# `docker compose up --build` starts PostgreSQL 16 and the API. Worker containers, Prometheus and Grafana join later.
+# Passwords here are for a local machine only.
+name: taskrelay
+
+services:
+  postgres:
+    image: postgres:16.16                 # same tag as the tests (TestDatabase)
+    environment:
+      POSTGRES_DB: taskrelay
+      POSTGRES_USER: relay_owner          # owns the schema and runs Flyway
+      POSTGRES_PASSWORD: relay_owner_pw
+    # idle_in_transaction_session_timeout: one forgotten open transaction keeps vacuum from cleaning the jobs table,
+    # and every claim gets slower. After 60 s PostgreSQL ends it.
+    command: >
+      postgres -c shared_buffers=256MB -c max_connections=200
+      -c log_lock_waits=on -c log_min_duration_statement=200
+      -c idle_in_transaction_session_timeout=60000
+    ports: ["5432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U relay_owner -d taskrelay"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 512m
+    cpus: 2.0
+
+  api:
+    build: .
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/taskrelay
+      SPRING_DATASOURCE_USERNAME: relay_owner
+      SPRING_DATASOURCE_PASSWORD: relay_owner_pw
+      JAVA_TOOL_OPTIONS: "-Xmx256m"
+    ports: ["8080:8080"]
+    healthcheck:
+      # Workers will wait for this: the API runs the migrations, so once it's healthy the tables exist. The JRE image
+      # has no curl, so bash opens the connection itself.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/localhost/8080 &&
+          printf 'GET /actuator/health HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 && grep -q '"status":"UP"' <&3
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 20s
+    mem_limit: 384m
+
+volumes:
+  pgdata:

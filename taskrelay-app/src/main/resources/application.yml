@@ -1,0 +1,23 @@
+spring:
+  application:
+    name: taskrelay
+  datasource:
+    # Defaults for running the app from an IDE against `docker compose up postgres`.
+    # Compose and the tests override these.
+    url: jdbc:postgresql://localhost:5432/taskrelay
+    username: relay_owner
+    password: relay_owner_pw
+    hikari:
+      # Five handler threads, plus one connection each for the poller, the heartbeater, the reaper and the scheduler.
+      # With fewer, a heartbeat can wait behind the handlers' own transactions until its job's lease has expired.
+      maximum-pool-size: 9
+      connection-timeout: 2000
+  flyway:
+    # V1 (the queue) comes from taskrelay-core's jar, V2 (the demo tables) from this module.
+    locations: classpath:db/migration
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
