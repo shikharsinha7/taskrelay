@@ -1,9 +1,14 @@
 package io.github.shikharsinha7.taskrelay.sql;
 
 import io.github.shikharsinha7.taskrelay.JobSpec;
+import io.github.shikharsinha7.taskrelay.worker.ClaimedJob;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * statements.sql as Java methods, one per statement: the parameters and the result of each, and nothing else. What to do
@@ -57,5 +62,32 @@ public final class Statements {
     }
 
     public record ExistingJob(long id, boolean sameWork) {
+    }
+
+    /** Up to {@code batch} ready jobs without a serialization key, now this worker's, in the order they were due. */
+    public List<ClaimedJob> claimBatch(Connection connection, String queue, String workerId, int batch)
+            throws SQLException {
+        return sql.get("claim_batch").on(connection)
+                .set("queue", queue)
+                .set("worker_id", workerId)
+                .set("batch", batch)
+                .list(row -> claimedJob(queue, row));
+    }
+
+    /**
+     * One ready job whose serialization key has nothing running, now this worker's. Fails with SQLSTATE 23505 if
+     * another worker claims a job of the same key at the same moment: try again.
+     */
+    public Optional<ClaimedJob> claimKeyed(Connection connection, String queue, String workerId) throws SQLException {
+        return sql.get("claim_keyed").on(connection)
+                .set("queue", queue)
+                .set("worker_id", workerId)
+                .first(row -> claimedJob(queue, row));
+    }
+
+    private static ClaimedJob claimedJob(String queue, ResultSet row) throws SQLException {
+        return new ClaimedJob(row.getLong("id"), queue, row.getString("type"), row.getString("payload"),
+                row.getInt("attempts"), row.getInt("max_attempts"), row.getObject("lease_token", UUID.class),
+                Duration.ofSeconds(row.getLong("lease_seconds")));
     }
 }

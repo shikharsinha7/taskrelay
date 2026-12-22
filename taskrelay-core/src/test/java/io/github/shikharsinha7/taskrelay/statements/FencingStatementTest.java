@@ -90,7 +90,9 @@ class FencingStatementTest {
     @Test
     void aZombieCannotTouchTheJobItLost() throws Exception {
         long id = queue.enqueue();
-        Claim zombie = queue.claim("zombie", 1, 1).getFirst();
+        queue.setLeaseSeconds(1);
+        Claim zombie = queue.claimOne("zombie");
+        queue.setLeaseSeconds(30);
         reapUntil(id);
         queue.makeReady(id);
         Claim healthy = queue.claimOne("healthy");

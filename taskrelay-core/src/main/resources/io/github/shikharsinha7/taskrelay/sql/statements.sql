@@ -25,35 +25,42 @@ SELECT id FROM jobs WHERE queue = :queue AND dedupe_key = :dedupe_key AND status
 -- name: claim_batch
 -- Claim up to :batch ready jobs that have NO serialization key. One statement, one short transaction.
 -- FOR UPDATE SKIP LOCKED: workers claiming at the same moment take different rows instead of waiting for each other.
-WITH picked AS (
+-- The lease length comes from the queue's row, so there is one place to change it and no copy to go stale. A paused
+-- queue has no settings here, and so nothing to claim.
+WITH settings AS (
+  SELECT lease_seconds FROM queues WHERE name = :queue AND NOT paused
+), picked AS (
   SELECT id FROM jobs
   WHERE queue = :queue AND status = 'queued' AND run_at <= now() AND serialization_key IS NULL
-    AND NOT EXISTS (SELECT 1 FROM queues q WHERE q.name = :queue AND q.paused)
+    AND EXISTS (SELECT 1 FROM settings)
   ORDER BY priority DESC, run_at, id
   LIMIT :batch
   FOR UPDATE SKIP LOCKED
 ), claimed AS (
   UPDATE jobs j
      SET status = 'running', attempts = j.attempts + 1, lease_token = gen_random_uuid(),
-         lease_until = now() + make_interval(secs => :lease_seconds), worker_id = :worker_id,
+         lease_until = now() + make_interval(secs => settings.lease_seconds), worker_id = :worker_id,
          started_at = COALESCE(j.started_at, now()), updated_at = now()
-    FROM picked WHERE j.id = picked.id
-  RETURNING j.id, j.type, j.payload, j.attempts, j.max_attempts, j.lease_token, j.lease_until, j.priority, j.run_at
+    FROM picked, settings WHERE j.id = picked.id
+  RETURNING j.id, j.type, j.payload, j.attempts, j.max_attempts, j.lease_token, settings.lease_seconds,
+            j.priority, j.run_at
 ), logged AS (
   INSERT INTO job_attempts (job_id, attempt_no, worker_id, lease_token)
   SELECT id, attempts, :worker_id, lease_token FROM claimed
 )
-SELECT id, type, payload, attempts, max_attempts, lease_token, lease_until FROM claimed
+SELECT id, type, payload, attempts, max_attempts, lease_token, lease_seconds FROM claimed
 ORDER BY priority DESC, run_at, id;
 
 -- name: claim_keyed
 -- Jobs WITH a serialization key, one at a time: the first ready job whose key has nothing running.
 -- Two workers can still pick two jobs of one key at the same moment. The unique index jobs_one_running_per_key_uq
 -- refuses the second with SQLSTATE 23505, and that worker tries again.
-WITH picked AS (
+WITH settings AS (
+  SELECT lease_seconds FROM queues WHERE name = :queue AND NOT paused
+), picked AS (
   SELECT j.id FROM jobs j
   WHERE j.queue = :queue AND j.status = 'queued' AND j.run_at <= now() AND j.serialization_key IS NOT NULL
-    AND NOT EXISTS (SELECT 1 FROM queues q WHERE q.name = :queue AND q.paused)
+    AND EXISTS (SELECT 1 FROM settings)
     AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.queue = j.queue
                       AND r.serialization_key = j.serialization_key AND r.status = 'running')
   ORDER BY j.priority DESC, j.run_at, j.id
@@ -62,15 +69,15 @@ WITH picked AS (
 ), claimed AS (
   UPDATE jobs j
      SET status = 'running', attempts = j.attempts + 1, lease_token = gen_random_uuid(),
-         lease_until = now() + make_interval(secs => :lease_seconds), worker_id = :worker_id,
+         lease_until = now() + make_interval(secs => settings.lease_seconds), worker_id = :worker_id,
          started_at = COALESCE(j.started_at, now()), updated_at = now()
-    FROM picked WHERE j.id = picked.id
-  RETURNING j.id, j.type, j.payload, j.attempts, j.max_attempts, j.lease_token, j.lease_until
+    FROM picked, settings WHERE j.id = picked.id
+  RETURNING j.id, j.type, j.payload, j.attempts, j.max_attempts, j.lease_token, settings.lease_seconds
 ), logged AS (
   INSERT INTO job_attempts (job_id, attempt_no, worker_id, lease_token)
   SELECT id, attempts, :worker_id, lease_token FROM claimed
 )
-SELECT id, type, payload, attempts, max_attempts, lease_token, lease_until FROM claimed;
+SELECT id, type, payload, attempts, max_attempts, lease_token, lease_seconds FROM claimed;
 
 -- name: heartbeat
 -- Extend the lease. No row back: the lease is lost, so stop the handler and don't commit its effects.

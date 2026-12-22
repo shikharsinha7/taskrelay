@@ -33,7 +33,7 @@ job, and deliberately broken copies of the SQL that the tests have to catch.
 
 | Entity | Table | What it holds | Rules that matter |
 |---|---|---|---|
-| Queue | `queues` | Name, `max_attempts`, `lease_seconds`, `paused` | The only place the lease length is configured; workers re-read it every few seconds |
+| Queue | `queues` | Name, `max_attempts`, `lease_seconds`, `paused` | The only place the lease length is configured. The claim reads it from here, so there is no copy to go stale |
 | Job | `jobs` | Type, JSON payload, status, priority, `run_at`, attempts, the current lease, the three keys | One row for the job's whole life. The row decides who owns it, never a worker's memory |
 | Attempt | `job_attempts` | One row per claim: who, which token, when, how it ended | Numbered 1, 2, 3, … per job. Tells "the worker died" from "the worker was slow and came back" |
 | Worker | `workers` | Process id, queues, last sign of life | For dashboards only. Leases decide ownership, not this table |
@@ -234,7 +234,7 @@ if the caller's transaction commits. This is the main reason to keep a queue in 
 enqueue    INSERT ... ON CONFLICT DO NOTHING RETURNING id           the caller's transaction, or one of its own
 claim      one statement, one short transaction:
              pick up to <free slots> ready jobs, FOR UPDATE SKIP LOCKED
-             status = running, attempts + 1, new lease_token, lease_until = now() + lease
+             status = running, attempts + 1, new lease_token, lease_until = now() + the queue's lease
              insert the attempt row
 run        the handler, on a slot thread. No transaction is held for the claim
 heartbeat  every lease/3: lease_until = now() + lease WHERE lease_token = mine          0 rows: lease lost
@@ -289,9 +289,12 @@ nothing outside the database.
 - **Slots:** a fixed pool of handler threads (5 by default). Any exception from a handler means retry;
   `PermanentFailure` means `dead`; an unknown type is given back for 30 s.
 - **Poller:** one thread. It claims for the free slots, then polls again at once if it filled them all, otherwise after
-  250 ms ± 20%, growing to 1 s while idle. Jobs with and without a serialization key are claimed by separate
-  statements, because each has its own index; the poller alternates which goes first, so neither kind can starve the
-  other. Priority therefore holds within each kind, not across the two.
+  250 ms ± 20%, growing to 1 s while idle. Jobs with and without a serialization key are claimed by separate statements,
+  because each has its own index; the two kinds take turns to go first, so neither can starve the other. Priority
+  therefore holds within each kind, not across the two. A worker with several queues starts with another one each time,
+  for the same reason, and changes the kind once per round of its queues: if both changed every time, two queues would
+  fall into step with the two kinds, and one queue's keyed jobs would never come first. If the database fails after some
+  jobs of a round were claimed, those are run: dropping them would leave them stuck until their leases end.
 - **Heartbeater:** one thread, separate from the handlers so that a busy pool can't starve it. A job leaves its list
   before `complete` runs (T-F-29).
 - **Self-fencing:** for each job the worker keeps a deadline: the monotonic time just before it sent the last claim or
@@ -320,14 +323,15 @@ Three consequences for producers:
 
 **The SQL lives in one file**, `statements.sql` in the core, each statement under a name and with named parameters.
 `SqlFile` reads it, `Query` runs one of them. The file is based on the plan's checked statements. Besides `finished_at`
-(rule 7) it changes five things: `enqueue` takes the caller's `max_attempts`; a delay is added to the database's clock
-instead of the caller's; `claim_keyed` respects a paused queue (the
-plan's version kept handing out keyed jobs); `metrics_depth` counts each status from its own partial index (the plan's
-version read every finished job, 86 ms for a million of them in the build sandbox); and two nodes can purge at once
-without waiting for each other.
+(rule 7) it changes six things: a claim reads the lease length from the queue's row instead of being told; `enqueue`
+takes the caller's `max_attempts`; a delay is added to the database's clock instead of the caller's; `claim_keyed`
+respects a paused queue (the plan's version kept handing out keyed jobs); `metrics_depth` counts each status from its
+own partial index (the plan's version read every finished job, 86 ms for a million of them in the build sandbox); and
+two nodes can purge at once without waiting for each other.
 
 **Keyed claims.** `claim_keyed` takes one job whose key has nothing running. Two workers can still pick two jobs of one
-key at the same moment; the unique index refuses the second with SQLSTATE `23505`, and that worker tries again.
+key at the same moment; the unique index refuses the second with SQLSTATE `23505`, and that worker tries again, three
+times at most before it leaves the keyed jobs to the others until its next poll.
 
 **A cron tick**, in one transaction: lock the due schedules (`SKIP LOCKED`); work out which due times have passed; apply
 the policy; for each one, insert the slot and, if that inserted a row, enqueue the job and link it; move `next_run_at`

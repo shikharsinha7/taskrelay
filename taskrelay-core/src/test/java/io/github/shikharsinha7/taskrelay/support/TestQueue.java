@@ -112,18 +112,18 @@ public final class TestQueue implements AutoCloseable {
         return enqueue.first(row -> row.getLong("id"));
     }
 
-    /** Claims up to {@code batch} jobs without a serialization key, for 30 s. */
+    /** Claims up to {@code batch} jobs without a serialization key. */
     public List<Claim> claim(String worker, int batch) throws SQLException {
-        return claim(worker, batch, 30);
+        return claim(connection, worker, batch);
     }
 
-    public List<Claim> claim(String worker, int batch, int leaseSeconds) throws SQLException {
-        return claim(connection, worker, batch, leaseSeconds);
+    public List<Claim> claim(Connection on, String worker, int batch) throws SQLException {
+        return sql(on, "claim_batch").set("queue", name).set("batch", batch).set("worker_id", worker).list(Claim::of);
     }
 
-    public List<Claim> claim(Connection on, String worker, int batch, int leaseSeconds) throws SQLException {
-        return sql(on, "claim_batch").set("queue", name).set("batch", batch).set("lease_seconds", leaseSeconds)
-                .set("worker_id", worker).list(Claim::of);
+    /** For later claims. A lease that has been given keeps its length. */
+    public void setLeaseSeconds(int seconds) throws SQLException {
+        execute("UPDATE queues SET lease_seconds = ? WHERE name = ?", seconds, name);
     }
 
     /** Claims the one job the test expects to be ready. */
@@ -136,8 +136,7 @@ public final class TestQueue implements AutoCloseable {
     }
 
     public Optional<Claim> claimKeyed(Connection on, String worker) throws SQLException {
-        return sql(on, "claim_keyed").set("queue", name).set("lease_seconds", 30).set("worker_id", worker)
-                .first(Claim::of);
+        return sql(on, "claim_keyed").set("queue", name).set("worker_id", worker).first(Claim::of);
     }
 
     /** What a claim gives a worker. */

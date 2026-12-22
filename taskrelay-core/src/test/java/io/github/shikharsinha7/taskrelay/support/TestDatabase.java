@@ -59,6 +59,16 @@ public record TestDatabase(String url, String username, String password) {
         return dataSource;
     }
 
+    /** Always this one connection, for a test that has to know which session the code under test uses. */
+    public DataSource dataSource(Connection connection) {
+        return new PGSimpleDataSource() {
+            @Override
+            public Connection getConnection() {
+                return connection;
+            }
+        };
+    }
+
     public Connection connect() throws SQLException {
         return DriverManager.getConnection(url, username, password);
     }

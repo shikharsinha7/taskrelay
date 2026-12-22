@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W1.1 (enqueue from Java)   Last updated: 2026-12-22
+Project: TaskRelay   Step: W1.2 (the claim from Java)   Last updated: 2026-12-22
 
 ## Checkpoint gates
 
@@ -25,8 +25,8 @@ Project: TaskRelay   Step: W1.1 (enqueue from Java)   Last updated: 2026-12-22
 | P4 | `test(db): schema and statement tests for claim, fencing, retry and reaping` | done |
 | P5 | `docs: add invariants and failure-mode tables` | done |
 | W1.1 | `feat(queue): enqueue with dedupe_key and enqueue_key` | done |
-| W1.2 | `feat(queue): claim with SKIP LOCKED, lease and fencing token` | next |
-| W1.3 | `test(queue): exclusive claims across 16 workers, attempt rows equal jobs` | |
+| W1.2 | `feat(queue): claim with SKIP LOCKED, lease and fencing token` | done |
+| W1.3 | `test(queue): exclusive claims across 16 workers, attempt rows equal jobs` | next |
 | W2 | slot pool and poller, heartbeat, fenced completion, retry, reaper | |
 | W3 | zombie, graceful shutdown, dead-letter replay, invariant queries | |
 | W4 | chaos, mutants, API, the Compose `SIGKILL` run; tag `v0.1-core` | |
@@ -61,15 +61,18 @@ Project: TaskRelay   Step: W1.1 (enqueue from Java)   Last updated: 2026-12-22
 | 2026-12-22 | GitHub | P3 to P5 pushed; `main` compared with the P5 snapshot | identical |
 | 2026-12-22 | Build sandbox | W1.1: `./mvnw verify` in a clean folder with an empty Maven cache | 172 tests green (169 in the core, 3 in the app) |
 | 2026-12-22 | Build sandbox | W1.1: 23 mutants (the look-ups by key, the comparison of a reused key, the retry after a lost race, the error mapping, the limits in `JobSpec`) | 23 of 23 caught. One survived at first: without `setAutoCommit(true)`, a pool that hands out connections with autocommit off would lose every job. `JobClientTest.aJobEnqueuedOnItsOwnIsCommittedWhateverThePoolsSettings` now covers it |
+| 2026-12-22 | Build sandbox | W1.2: `./mvnw verify` in a clean folder with an empty Maven cache | 184 tests green (181 in the core, 3 in the app) |
+| 2026-12-22 | Build sandbox | W1.2: 37 mutants of the claim (24 in its two statements, 13 in `Claimer`) | 35 of 37 caught, one of them because it never stops looking for keyed jobs and the run times out. The 2 survivors are P4's: `ORDER BY` clauses the index satisfies anyway. Two more survived the first run and showed gaps in the tests: a worker with two queues could take more jobs than it had slots, and one with no free slot still took a connection. Both now have a test. A bug no mutant could show turned up on reading the code again: the queue and the kind of job both changed on every call, so with two queues one of them never had its keyed jobs first. `ClaimerTest.bothKindsOfEveryQueueGetTheirTurn` failed on it, and passes now |
+| 2026-12-22 | Build sandbox | W1.2: the claim's plan with 100,000 jobs waiting | 4 index pages to pick 5 jobs, as before the lease moved into the statement |
 
 ## This step
 
-Done:      Enqueueing from Java. `JobSpec` describes a job and checks its limits, `JobClient` enqueues it on the caller's
-           connection or in a transaction of its own, and `Statements` gives each SQL statement a Java method. A taken
-           key returns the existing job; an enqueue key reused for another job is refused. Two new statements look jobs
-           up by key, and a delay is now added to the database's clock.
-           New in the failure list: two producers taking the same keys in opposite orders deadlock (T-F-36).
-Next:      W1.2, the claim from Java.
+Done:      Claiming from Java. `Claimer` takes as many jobs as a worker has free slots, from all its queues, plain and
+           keyed jobs in turns. It tries again after losing a race for a key, and keeps what it has if the database
+           fails halfway. `ClaimedJob` is what a worker gets: the job, the token and the length of the lease.
+           The claim statements now read the lease length from the queue's row. The plan had workers re-read it every
+           few seconds.
+Next:      W1.3, sixteen workers and 20,000 jobs.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,

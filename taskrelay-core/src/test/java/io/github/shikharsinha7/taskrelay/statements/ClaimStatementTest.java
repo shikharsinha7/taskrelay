@@ -92,7 +92,9 @@ class ClaimStatementTest {
     void theClaimCountsTheAttemptAndGivesTheJobALeaseByTheDatabasesClock() throws SQLException {
         long id = queue.enqueue(Map.of("payload", "{\"n\": 1}"));
 
-        Claim claim = queue.claim("worker-1", 1, 45).getFirst();
+        queue.setLeaseSeconds(45);
+
+        Claim claim = queue.claimOne("worker-1");
 
         Row job = queue.job(id);
         assertThat(claim).isEqualTo(new Claim(id, "test", "{\"n\": 1}", 1, 20, job.uuid("lease_token")));
@@ -107,6 +109,24 @@ class ClaimStatementTest {
         assertThat(attempts.getFirst().text("worker_id")).isEqualTo("worker-1");
         assertThat(attempts.getFirst().uuid("lease_token")).isEqualTo(claim.token());
         assertThat(attempts.getFirst().get("outcome")).as("still open").isNull();
+    }
+
+    @Test
+    void theQueueSetsTheLeaseOfEachNewClaimAndTheClaimSaysHowLongItIs() throws SQLException {
+        long first = queue.enqueue();
+        queue.enqueue();
+        assertThat(leaseSecondsOfNextClaim()).isEqualTo(30);
+        Instant until = queue.job(first).time("lease_until");
+
+        queue.setLeaseSeconds(90);
+
+        assertThat(leaseSecondsOfNextClaim()).isEqualTo(90);
+        assertThat(queue.job(first).time("lease_until")).as("a lease already given").isEqualTo(until);
+    }
+
+    private long leaseSecondsOfNextClaim() throws SQLException {
+        return queue.sql("claim_batch").set("queue", queue.name()).set("batch", 1).set("worker_id", "w")
+                .first(row -> row.getLong("lease_seconds")).orElseThrow();
     }
 
     @Test
@@ -135,7 +155,7 @@ class ClaimStatementTest {
         long second = queue.enqueue();
         try (Connection slow = queue.connect()) {
             slow.setAutoCommit(false);
-            assertThat(queue.claim(slow, "slow", 1, 30)).extracting(Claim::id).containsExactly(first);
+            assertThat(queue.claim(slow, "slow", 1)).extracting(Claim::id).containsExactly(first);
 
             queue.execute("SET lock_timeout = '1s'");
             assertThat(queue.claim("quick", 10)).extracting(Claim::id).containsExactly(second);
