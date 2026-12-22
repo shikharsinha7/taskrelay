@@ -9,6 +9,8 @@ effect applied exactly once.
 **Status: under construction.** The first paragraph is the goal, not yet a result: today the database schema and the SQL
 of the queue are there, each rule and statement with its tests, and no worker runs yet. The queue is added one step at a
 time; [docs/STATUS.md](docs/STATUS.md) says where it is, and [docs/design.md](docs/design.md) is the design it follows.
+[docs/invariants.md](docs/invariants.md) lists what it guarantees, with the test behind each guarantee, and
+[docs/failure-modes.md](docs/failure-modes.md) what can go wrong and what happens then.
 
 ## Run it
 
