@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W1.3 (exclusive claims)   Last updated: 2026-12-22
+Project: TaskRelay   Step: W2.1 (slot pool and poller)   Last updated: 2026-12-22
 
 ## Checkpoint gates
 
@@ -27,8 +27,8 @@ Project: TaskRelay   Step: W1.3 (exclusive claims)   Last updated: 2026-12-22
 | W1.1 | `feat(queue): enqueue with dedupe_key and enqueue_key` | done |
 | W1.2 | `feat(queue): claim with SKIP LOCKED, lease and fencing token` | done |
 | W1.3 | `test(queue): exclusive claims across 16 workers, attempt rows equal jobs` | done |
-| W2.1 | `feat(worker): slot pool and poller that claims only for free slots` | next |
-| W2.2 | `feat(worker): heartbeat with lease-loss interruption and self-fencing` | |
+| W2.1 | `feat(worker): slot pool and poller that claims only for free slots` | done |
+| W2.2 | `feat(worker): heartbeat with lease-loss interruption and self-fencing` | next |
 | W2.3 | `feat(worker): fenced completion for plain and transactional handlers` | |
 | W2.4 | `feat(retry): equal-jitter backoff, dead state and permanent failures` | |
 | W2.5 | `feat(reaper): requeue expired leases and count the crashed attempt` | |
@@ -71,12 +71,17 @@ Project: TaskRelay   Step: W1.3 (exclusive claims)   Last updated: 2026-12-22
 | 2026-12-22 | Build sandbox | W1.3: `./mvnw verify` in a clean folder with an empty Maven cache | 185 tests green (182 in the core, 3 in the app) |
 | 2026-12-22 | Build sandbox | W1.3: `ExclusiveClaimTest` on its own, 4 times | green every time, 9 to 12 s: 20,000 jobs, 16 workers, each job claimed once |
 | 2026-12-22 | Build sandbox | W1.3: `ExclusiveClaimTest` alone against five broken claims | It fails without the row lock, without the attempt row and without counting the attempt, as it should. It passes with plain `FOR UPDATE` (correct, only slower) and with a token that repeats (each job is claimed once here); `ClaimStatementTest` catches those two |
+| 2026-12-22 | GitHub Actions | CI runs #5 to #7 (W1.1 to W1.3) | green, 1 min 36 s to 1 min 59 s |
+| 2026-12-22 | GitHub | W1.1 to W1.3 pushed; `main` compared with the W1.3 snapshot | identical |
+| 2026-12-22 | Build sandbox | W2.1: `./mvnw verify` in a clean folder with an empty Maven cache | 201 tests green (198 in the core, 3 in the app) |
+| 2026-12-22 | Build sandbox | W2.1: 26 mutants of the poller, the slots and the loop | 24 of 26 caught, 3 of them because the tests hang. The 2 survivors are two guards for one thing: a slot is given back in a `finally`, after a `catch` that lets nothing through. Without either one alone nothing changes; without both, the test fails |
 
 ## This step
 
-Done:      `ExclusiveClaimTest`: sixteen workers empty a queue of 20,000 jobs together. Each job goes to exactly one of
-           them, and what each worker was told (job, worker, token) is what the database wrote down. Week 1 is finished.
-Next:      Week 2, the worker itself: W2.1, the slot pool and the poller.
+Done:      `Loop` (one step, over and over, on a thread of its own), `SlotPool` (a fixed number of threads without a
+           waiting line) and `Poller` (claims for the free slots, and waits longer the emptier the queue is).
+Next:      W2.2, the heartbeat: leases are renewed, a lost one interrupts the handler, and a worker that can't reach the
+           database stops by itself.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,

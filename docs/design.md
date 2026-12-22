@@ -286,7 +286,10 @@ nothing outside the database.
 
 **The worker process**
 
-- **Slots:** a fixed pool of handler threads (5 by default). Any exception from a handler means retry;
+- **Loops:** the poller and everything else that repeats is a `Loop`: one step, run over and over on a thread of its own.
+  Nothing a step throws ends it. A poller that died of one bad moment would leave a process that looks healthy and does
+  nothing.
+- **Slots:** a fixed pool of handler threads (5 by default), without a waiting line. Any exception from a handler means retry;
   `PermanentFailure` means `dead`; an unknown type is given back for 30 s.
 - **Poller:** one thread. It claims for the free slots, then polls again at once if it filled them all, otherwise after
   250 ms ± 20%, growing to 1 s while idle. Jobs with and without a serialization key are claimed by separate statements,
