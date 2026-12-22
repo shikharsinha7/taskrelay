@@ -166,6 +166,7 @@ plan; the rest came up while writing this document.
 | T-F-33 | Purging jobs that cron slots still point to | The slot stays, its link becomes NULL. Fast only because of the index in section 3 | Purge duration |
 | T-F-34 | A dead job is replayed, but a newer job has taken its `dedupe_key` | The unique index refuses it (`23505`) and the job stays dead: `409 DEDUPE_KEY_TAKEN`. A bulk replay skips such jobs instead of failing as a whole | – |
 | T-F-35 | One odd job makes a statement that handles many jobs fail | The reaper would stop for every job. The one known way to do it, a backoff that overflows after 1,024 attempts, is closed in `retry_delay()` | Expired running jobs |
+| T-F-36 | Two producers hold transactions open and enqueue the same keys in opposite orders | A deadlock. PostgreSQL ends one of them with `40P01`; its transaction rolls back, job and business data together, and the producer retries it | Errors at the producer |
 
 ## 6. API
 
@@ -304,11 +305,23 @@ nothing outside the database.
 
 **Enqueue conflicts.** No row back from `enqueue` means one of the two keys is taken. The existing job is looked up,
 `enqueue_key` first. The look-up can find nothing: a `dedupe_key` is freed the moment its job finishes, which may be
-between the two statements. Then the insert is tried again.
+between the two statements. Then the insert is tried again, five times at most.
+
+Three consequences for producers:
+
+- If another transaction has used the same key and hasn't committed, `enqueue` waits to see what becomes of it. That's
+  the unique index at work: the answer depends on whether the other one commits. Transactions that enqueue several keys
+  should do it in the same order everywhere, or two of them can deadlock (T-F-36).
+- Under REPEATABLE READ or SERIALIZABLE, a key taken after the caller's transaction began raises `40001`, and the caller
+  retries its transaction.
+- A request with both keys that is absorbed by a `dedupe_key` leaves no trace of its `enqueue_key`. If the client retries
+  after that job has finished, a new job is created. That's harmless for work worth a `dedupe_key`, which can be done
+  again.
 
 **The SQL lives in one file**, `statements.sql` in the core, each statement under a name and with named parameters.
 `SqlFile` reads it, `Query` runs one of them. The file is based on the plan's checked statements. Besides `finished_at`
-(rule 7) it changes four things: `enqueue` takes the caller's `max_attempts`; `claim_keyed` respects a paused queue (the
+(rule 7) it changes five things: `enqueue` takes the caller's `max_attempts`; a delay is added to the database's clock
+instead of the caller's; `claim_keyed` respects a paused queue (the
 plan's version kept handing out keyed jobs); `metrics_depth` counts each status from its own partial index (the plan's
 version read every finished job, 86 ms for a million of them in the build sandbox); and two nodes can purge at once
 without waiting for each other.

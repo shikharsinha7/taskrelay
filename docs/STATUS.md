@@ -1,11 +1,11 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: P5 (invariant and failure tables)   Last updated: 2026-12-22
+Project: TaskRelay   Step: W1.1 (enqueue from Java)   Last updated: 2026-12-22
 
 ## Checkpoint gates
 
 - [x] Design doc: schema, invariants, failure list (`docs/design.md`)
-- [x] Schema and statement tests (`schema/`, `statements/`; green in the build sandbox, CI runs them from this commit)
+- [x] Schema and statement tests (`schema/`, `statements/`) green on CI, run #3
 - [ ] Core path implemented (code written with Claude; reviewed and committed by me)
 - [ ] Invariant queries green on CI, and each one seen failing on planted damage
 - [ ] Mutation checks: 0 of 11 mutants behave as predicted
@@ -24,8 +24,8 @@ Project: TaskRelay   Step: P5 (invariant and failure tables)   Last updated: 202
 | P3 | `feat(db): add jobs, queues and attempts schema with lease, dedupe and status constraints` | done |
 | P4 | `test(db): schema and statement tests for claim, fencing, retry and reaping` | done |
 | P5 | `docs: add invariants and failure-mode tables` | done |
-| W1.1 | `feat(queue): enqueue with dedupe_key and enqueue_key` | next |
-| W1.2 | `feat(queue): claim with SKIP LOCKED, lease and fencing token` | |
+| W1.1 | `feat(queue): enqueue with dedupe_key and enqueue_key` | done |
+| W1.2 | `feat(queue): claim with SKIP LOCKED, lease and fencing token` | next |
 | W1.3 | `test(queue): exclusive claims across 16 workers, attempt rows equal jobs` | |
 | W2 | slot pool and poller, heartbeat, fenced completion, retry, reaper | |
 | W3 | zombie, graceful shutdown, dead-letter replay, invariant queries | |
@@ -57,13 +57,20 @@ Project: TaskRelay   Step: P5 (invariant and failure tables)   Last updated: 202
 | 2026-12-22 | Build sandbox | P4: 78 statement mutants (one condition, order, lock or value changed at a time in `statements.sql`), all core tests against each | 75 of 78 caught, the plan's M1 to M11 among them. The 3 survivors were predicted. Dropping `id` from the claim's `ORDER BY`, or the final `ORDER BY`, changes nothing today, because the index already returns that order; `ORDER BY` makes it a guarantee. Dropping `status = 'running'` from `complete` changes nothing, because a job that isn't running has no token to match. A fourth survived the first run: the keyed claim took jobs without a key, and the test claimed only once. It now claims until nothing is left, and the mutant fails it |
 | 2026-12-22 | Build sandbox | P4: 44 schema mutants (each CHECK, key, index, foreign key action, status move and part of `retry_delay` removed or weakened in V1) | 44 of 44 caught |
 | 2026-12-22 | Build sandbox | P5: every test named in `docs/invariants.md` and `docs/failure-modes.md` looked up in `src/test`, every link in the docs followed, and the ids compared with design.md | 46 tests named, all there; no broken link; 12 invariants and 35 failure modes in both places |
+| 2026-12-22 | GitHub Actions | CI runs #2 to #4 (P3 to P5) | green, 1 min 37 s to 2 min |
+| 2026-12-22 | GitHub | P3 to P5 pushed; `main` compared with the P5 snapshot | identical |
+| 2026-12-22 | Build sandbox | W1.1: `./mvnw verify` in a clean folder with an empty Maven cache | 172 tests green (169 in the core, 3 in the app) |
+| 2026-12-22 | Build sandbox | W1.1: 23 mutants (the look-ups by key, the comparison of a reused key, the retry after a lost race, the error mapping, the limits in `JobSpec`) | 23 of 23 caught. One survived at first: without `setAutoCommit(true)`, a pool that hands out connections with autocommit off would lose every job. `JobClientTest.aJobEnqueuedOnItsOwnIsCommittedWhateverThePoolsSettings` now covers it |
 
 ## This step
 
-Done:      `docs/invariants.md` (12 rows) and `docs/failure-modes.md` (35 rows). Each row names the test that checks it,
-           the step that will add one, or why there will be none. The pre-work is finished.
-Next:      W1.1, enqueueing from Java: `JobClient` and `JobSpec`, and what happens when a key is taken.
+Done:      Enqueueing from Java. `JobSpec` describes a job and checks its limits, `JobClient` enqueues it on the caller's
+           connection or in a transaction of its own, and `Statements` gives each SQL statement a Java method. A taken
+           key returns the existing job; an enqueue key reused for another job is refused. Two new statements look jobs
+           up by key, and a delay is now added to the database's clock.
+           New in the failure list: two producers taking the same keys in opposite orders deadlock (T-F-36).
+Next:      W1.2, the claim from Java.
 Blocked:   Nothing.
-Not run yet: CI for this commit. No Java changed in it.
+Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
            concurrency limits per type, LedgerCore's webhooks on TaskRelay).

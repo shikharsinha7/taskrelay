@@ -111,7 +111,7 @@ class KeyedClaimStatementTest {
             assertThat(queue.claimKeyed(one, "w1")).isPresent();
 
             Future<Optional<Claim>> racing = thread.submit(() -> queue.claimKeyed(two, "w2"));
-            waitUntilBlocked(two);
+            queue.waitUntilBlocked(two);
             one.commit();
 
             assertRefused(UNIQUE_VIOLATION, () -> {
@@ -124,16 +124,6 @@ class KeyedClaimStatementTest {
         }
         assertThat(queue.status(second)).as("the loser's claim left nothing behind").isEqualTo("queued");
         assertThat(queue.attempts(second)).isEmpty();
-    }
-
-    /** Waits until the server says this connection is waiting for a lock. */
-    private void waitUntilBlocked(Connection connection) throws Exception {
-        int pid = connection.unwrap(org.postgresql.PGConnection.class).getBackendPID();
-        Instant deadline = Instant.now().plusSeconds(10);
-        while (queue.rows("SELECT 1 FROM pg_stat_activity WHERE pid = ? AND wait_event_type = 'Lock'", pid).isEmpty()) {
-            assertThat(Instant.now()).as("the second claim never had to wait").isBefore(deadline);
-            Thread.sleep(10);
-        }
     }
 
     private long enqueue(String key) throws SQLException {

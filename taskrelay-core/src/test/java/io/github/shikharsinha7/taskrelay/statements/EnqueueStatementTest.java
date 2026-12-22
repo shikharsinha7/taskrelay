@@ -10,8 +10,10 @@ import io.github.shikharsinha7.taskrelay.support.TestDatabase;
 import io.github.shikharsinha7.taskrelay.support.TestQueue;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.AutoClose;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -62,6 +64,13 @@ class EnqueueStatementTest {
     }
 
     @Test
+    void aDelayCountsFromTheDatabasesClock() throws SQLException {
+        Row job = queue.job(queue.enqueue(Map.of("delay_seconds", 90.5)));
+
+        assertThat(Duration.between(job.time("created_at"), job.time("run_at"))).isEqualTo(Duration.ofMillis(90_500));
+    }
+
+    @Test
     void changingTheQueuesBudgetLaterDoesNotChangeJobsAlreadyWaiting() throws SQLException {
         long job = queue.enqueue();
 
@@ -94,6 +103,46 @@ class EnqueueStatementTest {
 
         queue.execute("DELETE FROM jobs WHERE id = ?", first);
         assertThat(queue.tryEnqueue(request)).as("after it was purged").isPresent();
+    }
+
+    @Test
+    void anEnqueueKeyFindsItsJobInAnyStatusAndSaysWhetherItIsTheSameWork() throws SQLException {
+        long id = queue.enqueue(Map.of("enqueue_key", "e", "payload", "{\"a\": 1, \"b\": 2}"));
+        queue.complete(queue.claimOne("w"));
+
+        assertThat(findByEnqueueKey("e", "test", "{\"b\":2,\"a\":1}")).contains(id + " same");
+        assertThat(findByEnqueueKey("e", "test", "{\"a\": 1}")).contains(id + " different");
+        assertThat(findByEnqueueKey("e", "other", "{\"a\": 1, \"b\": 2}")).contains(id + " different");
+        assertThat(findByEnqueueKey("unused", "test", "{}")).isEmpty();
+        try (TestQueue other = TestQueue.create(database)) {
+            other.enqueue(Map.of("enqueue_key", "only-there"));
+            assertThat(findByEnqueueKey("only-there", "test", "{}")).as("another queue's key").isEmpty();
+        }
+    }
+
+    @Test
+    void aDedupeKeyFindsOnlyAWaitingOrRunningJob() throws SQLException {
+        long id = queue.enqueue(Map.of("dedupe_key", "d"));
+        assertThat(findByDedupeKey("d")).as("waiting").contains(id);
+        var claim = queue.claimOne("w");
+        assertThat(findByDedupeKey("d")).as("running").contains(id);
+        queue.complete(claim);
+        assertThat(findByDedupeKey("d")).as("finished").isEmpty();
+        try (TestQueue other = TestQueue.create(database)) {
+            other.enqueue(Map.of("dedupe_key", "d"));
+            assertThat(findByDedupeKey("d")).as("another queue's key").isEmpty();
+        }
+    }
+
+    private Optional<String> findByEnqueueKey(String key, String type, String payload) throws SQLException {
+        return queue.sql("find_by_enqueue_key").set("queue", queue.name()).set("enqueue_key", key).set("type", type)
+                .set("payload", payload)
+                .first(row -> row.getLong("id") + (row.getBoolean("same_work") ? " same" : " different"));
+    }
+
+    private Optional<Long> findByDedupeKey(String key) throws SQLException {
+        return queue.sql("find_by_dedupe_key").set("queue", queue.name()).set("dedupe_key", key)
+                .first(row -> row.getLong("id"));
     }
 
     @Test

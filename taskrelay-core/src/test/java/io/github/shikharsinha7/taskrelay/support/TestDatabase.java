@@ -4,7 +4,9 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
+import org.postgresql.ds.PGSimpleDataSource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -46,6 +48,15 @@ public record TestDatabase(String url, String username, String password) {
     /** Flyway with its defaults: the migrations in db/migration on the classpath. */
     public Flyway flyway() {
         return Flyway.configure().dataSource(url, username, password).load();
+    }
+
+    /** For code that wants a DataSource. No pool: every getConnection() opens a new connection. */
+    public DataSource dataSource() {
+        PGSimpleDataSource dataSource = new PGSimpleDataSource();
+        dataSource.setUrl(url);
+        dataSource.setUser(username);
+        dataSource.setPassword(password);
+        return dataSource;
     }
 
     public Connection connect() throws SQLException {

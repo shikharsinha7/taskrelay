@@ -3,14 +3,24 @@
 
 -- name: enqueue
 -- No row back: a job with this enqueue_key, or a queued or running one with this dedupe_key, already exists.
+-- A delay is added to the database's clock, so the caller's clock doesn't matter. :run_at is an absolute time instead.
 -- max_attempts is the caller's, or else the queue's. An unknown queue is refused either way: by NOT NULL (23502) when
 -- the value would have come from the queue, by the foreign key (23503) when the caller gave one.
 INSERT INTO jobs (queue, type, payload, priority, run_at, max_attempts, dedupe_key, enqueue_key, serialization_key)
-VALUES (:queue, :type, :payload::jsonb, :priority, COALESCE(:run_at::timestamptz, now()),
+VALUES (:queue, :type, :payload::jsonb, :priority, COALESCE(:run_at::timestamptz, now() + make_interval(secs => :delay_seconds)),
         COALESCE(:max_attempts::int, (SELECT max_attempts FROM queues WHERE name = :queue)),
         :dedupe_key, :enqueue_key, :serialization_key)
 ON CONFLICT DO NOTHING
 RETURNING id;
+
+-- name: find_by_enqueue_key
+-- same_work: is it the job this caller wants? jsonb compares by meaning, so key order and spaces don't matter.
+SELECT id, type = :type AND payload = :payload::jsonb AS same_work
+FROM jobs WHERE queue = :queue AND enqueue_key = :enqueue_key;
+
+-- name: find_by_dedupe_key
+-- Can find nothing although enqueue just met the key: the job may have ended in between.
+SELECT id FROM jobs WHERE queue = :queue AND dedupe_key = :dedupe_key AND status IN ('queued', 'running');
 
 -- name: claim_batch
 -- Claim up to :batch ready jobs that have NO serialization key. One statement, one short transaction.

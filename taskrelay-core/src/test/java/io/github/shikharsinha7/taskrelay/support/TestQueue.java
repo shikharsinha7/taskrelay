@@ -1,11 +1,14 @@
 package io.github.shikharsinha7.taskrelay.support;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import io.github.shikharsinha7.taskrelay.sql.Query;
 import io.github.shikharsinha7.taskrelay.sql.SqlFile;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -15,6 +18,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.postgresql.PGConnection;
 
 /**
  * A queue for one test: its own name, so tests in one database never see each other's jobs, and its own connection. It
@@ -97,7 +101,8 @@ public final class TestQueue implements AutoCloseable {
     }
 
     public Optional<Long> tryEnqueue(Connection on, Map<String, Object> changes) throws SQLException {
-        Map<String, Object> values = new HashMap<>(Map.of("queue", name, "type", "test", "payload", "{}", "priority", 0));
+        Map<String, Object> values = new HashMap<>(Map.of("queue", name, "type", "test", "payload", "{}",
+                "priority", 0, "delay_seconds", 0));
         for (String optional : List.of("run_at", "max_attempts", "dedupe_key", "enqueue_key", "serialization_key")) {
             values.put(optional, null);
         }
@@ -195,6 +200,16 @@ public final class TestQueue implements AutoCloseable {
 
     public int execute(String sql, Object... values) throws SQLException {
         return execute(connection, sql, values);
+    }
+
+    /** Waits until the server says this connection is waiting for a lock. */
+    public void waitUntilBlocked(Connection connection) throws Exception {
+        int pid = connection.unwrap(PGConnection.class).getBackendPID();
+        Instant deadline = Instant.now().plusSeconds(10);
+        while (rows("SELECT 1 FROM pg_stat_activity WHERE pid = ? AND wait_event_type = 'Lock'", pid).isEmpty()) {
+            assertThat(Instant.now()).as("the other session never had to wait").isBefore(deadline);
+            Thread.sleep(10);
+        }
     }
 
     public static int execute(Connection on, String sql, Object... values) throws SQLException {
