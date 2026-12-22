@@ -164,6 +164,8 @@ plan; the rest came up while writing this document.
 | T-F-31 | An `Idempotency-Key` comes back with a different job | `422 IDEMPOTENCY_KEY_REUSED`; nothing is enqueued | – |
 | T-F-32 | The machine is suspended (laptop lid, VM pause) | On Linux the monotonic clock stops too, so the worker's own deadline doesn't notice. The token does: its next write returns 0 rows | `taskrelay_fenced_total` |
 | T-F-33 | Purging jobs that cron slots still point to | The slot stays, its link becomes NULL. Fast only because of the index in section 3 | Purge duration |
+| T-F-34 | A dead job is replayed, but a newer job has taken its `dedupe_key` | The unique index refuses it (`23505`) and the job stays dead: `409 DEDUPE_KEY_TAKEN`. A bulk replay skips such jobs instead of failing as a whole | – |
+| T-F-35 | One odd job makes a statement that handles many jobs fail | The reaper would stop for every job. The one known way to do it, a backoff that overflows after 1,024 attempts, is closed in `retry_delay()` | Expired running jobs |
 
 ## 6. API
 
@@ -200,7 +202,7 @@ compared: it means "something for this key is already pending", and that's the a
 | 400 | `INVALID_REQUEST`, `INVALID_PRIORITY`, `INVALID_CRON`, `INVALID_TIMEZONE` | Bad input |
 | 401 | `UNAUTHENTICATED` | Missing or wrong token |
 | 404 | `JOB_NOT_FOUND`, `QUEUE_NOT_FOUND`, `SCHEDULE_NOT_FOUND` | |
-| 409 | `JOB_NOT_CANCELLABLE`, `JOB_NOT_DEAD`, `SCHEDULE_NAME_TAKEN` | The job or schedule is in another state |
+| 409 | `JOB_NOT_CANCELLABLE`, `JOB_NOT_DEAD`, `DEDUPE_KEY_TAKEN`, `SCHEDULE_NAME_TAKEN` | The job or schedule is in another state, or a newer one has its key |
 | 413 | `PAYLOAD_TOO_LARGE` | |
 | 422 | `IDEMPOTENCY_KEY_REUSED`, `UNKNOWN_JOB_TYPE` | The key belongs to another job; no handler has that name |
 | 500 | `INTERNAL` | A bug |
@@ -304,6 +306,13 @@ nothing outside the database.
 `enqueue_key` first. The look-up can find nothing: a `dedupe_key` is freed the moment its job finishes, which may be
 between the two statements. Then the insert is tried again.
 
+**The SQL lives in one file**, `statements.sql` in the core, each statement under a name and with named parameters.
+`SqlFile` reads it, `Query` runs one of them. The file is based on the plan's checked statements. Besides `finished_at`
+(rule 7) it changes four things: `enqueue` takes the caller's `max_attempts`; `claim_keyed` respects a paused queue (the
+plan's version kept handing out keyed jobs); `metrics_depth` counts each status from its own partial index (the plan's
+version read every finished job, 86 ms for a million of them in the build sandbox); and two nodes can purge at once
+without waiting for each other.
+
 **Keyed claims.** `claim_keyed` takes one job whose key has nothing running. Two workers can still pick two jobs of one
 key at the same moment; the unique index refuses the second with SQLSTATE `23505`, and that worker tries again.
 
@@ -336,8 +345,9 @@ everywhere else, so a slow machine can't expire one by accident.
 2. **Schema tests (P4).** Every status move, allowed and refused; each CHECK; each unique index; the cascade and the
    `SET NULL` on purge; the windows of `retry_delay`.
 3. **Statement tests (P4).** At least one per named statement, and a check that no statement goes unexecuted. They
-   include the deterministic zombie: a 1 s lease expires, the reaper acts, a second worker claims, and the first
-   worker's heartbeat, complete and fail all return no row.
+   include the deterministic zombie: a 1 s lease expires, the reaper acts, a second worker claims, and everything the
+   first worker then tries returns no row and changes nothing. They were written together with the statements, not
+   before them: `main` stays green at every commit, so each test was seen failing by breaking the SQL instead.
 4. **Worker tests.** Real threads: success, retry, permanent failure, a job that outlives three leases by heartbeat, a
    zombie whose effect rolls back, a lost lease that interrupts, shutdown, a handler that ignores the interrupt, an
    unknown type, slot discipline, `max_runtime`.
@@ -347,21 +357,23 @@ everywhere else, so a slow machine can't expire one by accident.
    2% stall past the lease, 5% fail. Once with each kind of handler, then all eleven queries. The transactional and
    the idempotent handler must be clean; the plain one must be flagged. Nightly, and on demand: `scripts/chaos.sh`
    against Compose, 100,000 jobs, four worker containers of five threads, `SIGKILL` at random, planted poison pills.
-7. **Mutants**, in `src/test` only. Eleven broken copies of the SQL, each with the layer that should notice:
+7. **Mutants**, in `src/test` only (week 4). Eleven broken copies of the SQL, each with the layer that should notice.
+   In the plan's trial run M4 was seen only by chaos and M11 by no test at all. The statement tests written in P4 catch
+   both, because they stage the moment that matters instead of hoping for it:
 
    | Mutant | What should catch it |
    |---|---|
-   | M1 `complete` ignores the token | Only the deterministic zombie test. The chaos run can't see it, because `status = 'running'` still lets one completion through and no more |
+   | M1 `complete` ignores the token | Only the statement tests, with their staged zombie. The chaos run can't see it, because `status = 'running'` still lets one completion through and no more |
    | M2 `fail` ignores the token | Statement tests; chaos only when the timing lines up, which doesn't count |
    | M3 `heartbeat` ignores the token | Statement tests |
-   | M4 closing the attempt ignores the token | Only chaos, through `v_one_winning_attempt` |
+   | M4 closing the attempt ignores the token | Statement tests (the zombie must not close the healthy worker's attempt); chaos, through `v_one_winning_attempt` |
    | M5 the reaper forgives the crashed attempt | Statement tests; the poison pill |
    | M6 the reaper leaves the attempt open | Statement tests; chaos |
    | M7 the claim writes no attempt row | Statement tests; chaos |
    | M8 a release uses up the attempt | Statement tests |
    | M9 the claim ignores `run_at` | Statement tests |
    | M10 the claim ignores a paused queue | Statement tests |
-   | M11 `FOR UPDATE` without `SKIP LOCKED` | Nothing: it's correct and slower. Only the benchmark shows it |
+   | M11 `FOR UPDATE` without `SKIP LOCKED` | A statement test that holds one job's row lock and gives the claim 1 s to take the next job. No check of the results can see it: they are correct, only slower. The benchmark shows by how much |
 
 ## 9. Open questions
 

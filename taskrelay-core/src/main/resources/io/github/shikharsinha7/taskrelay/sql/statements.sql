@@ -1,0 +1,212 @@
+-- Every SQL statement the queue runs. SqlFile reads this file: a line "-- name: x" starts statement x, and :word is a
+-- parameter. Schema and design: V1__core.sql and docs/design.md, section 7.
+
+-- name: enqueue
+-- No row back: a job with this enqueue_key, or a queued or running one with this dedupe_key, already exists.
+-- max_attempts is the caller's, or else the queue's. An unknown queue is refused either way: by NOT NULL (23502) when
+-- the value would have come from the queue, by the foreign key (23503) when the caller gave one.
+INSERT INTO jobs (queue, type, payload, priority, run_at, max_attempts, dedupe_key, enqueue_key, serialization_key)
+VALUES (:queue, :type, :payload::jsonb, :priority, COALESCE(:run_at::timestamptz, now()),
+        COALESCE(:max_attempts::int, (SELECT max_attempts FROM queues WHERE name = :queue)),
+        :dedupe_key, :enqueue_key, :serialization_key)
+ON CONFLICT DO NOTHING
+RETURNING id;
+
+-- name: claim_batch
+-- Claim up to :batch ready jobs that have NO serialization key. One statement, one short transaction.
+-- FOR UPDATE SKIP LOCKED: workers claiming at the same moment take different rows instead of waiting for each other.
+WITH picked AS (
+  SELECT id FROM jobs
+  WHERE queue = :queue AND status = 'queued' AND run_at <= now() AND serialization_key IS NULL
+    AND NOT EXISTS (SELECT 1 FROM queues q WHERE q.name = :queue AND q.paused)
+  ORDER BY priority DESC, run_at, id
+  LIMIT :batch
+  FOR UPDATE SKIP LOCKED
+), claimed AS (
+  UPDATE jobs j
+     SET status = 'running', attempts = j.attempts + 1, lease_token = gen_random_uuid(),
+         lease_until = now() + make_interval(secs => :lease_seconds), worker_id = :worker_id,
+         started_at = COALESCE(j.started_at, now()), updated_at = now()
+    FROM picked WHERE j.id = picked.id
+  RETURNING j.id, j.type, j.payload, j.attempts, j.max_attempts, j.lease_token, j.lease_until, j.priority, j.run_at
+), logged AS (
+  INSERT INTO job_attempts (job_id, attempt_no, worker_id, lease_token)
+  SELECT id, attempts, :worker_id, lease_token FROM claimed
+)
+SELECT id, type, payload, attempts, max_attempts, lease_token, lease_until FROM claimed
+ORDER BY priority DESC, run_at, id;
+
+-- name: claim_keyed
+-- Jobs WITH a serialization key, one at a time: the first ready job whose key has nothing running.
+-- Two workers can still pick two jobs of one key at the same moment. The unique index jobs_one_running_per_key_uq
+-- refuses the second with SQLSTATE 23505, and that worker tries again.
+WITH picked AS (
+  SELECT j.id FROM jobs j
+  WHERE j.queue = :queue AND j.status = 'queued' AND j.run_at <= now() AND j.serialization_key IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM queues q WHERE q.name = :queue AND q.paused)
+    AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.queue = j.queue
+                      AND r.serialization_key = j.serialization_key AND r.status = 'running')
+  ORDER BY j.priority DESC, j.run_at, j.id
+  LIMIT 1
+  FOR UPDATE OF j SKIP LOCKED
+), claimed AS (
+  UPDATE jobs j
+     SET status = 'running', attempts = j.attempts + 1, lease_token = gen_random_uuid(),
+         lease_until = now() + make_interval(secs => :lease_seconds), worker_id = :worker_id,
+         started_at = COALESCE(j.started_at, now()), updated_at = now()
+    FROM picked WHERE j.id = picked.id
+  RETURNING j.id, j.type, j.payload, j.attempts, j.max_attempts, j.lease_token, j.lease_until
+), logged AS (
+  INSERT INTO job_attempts (job_id, attempt_no, worker_id, lease_token)
+  SELECT id, attempts, :worker_id, lease_token FROM claimed
+)
+SELECT id, type, payload, attempts, max_attempts, lease_token, lease_until FROM claimed;
+
+-- name: heartbeat
+-- Extend the lease. No row back: the lease is lost, so stop the handler and don't commit its effects.
+UPDATE jobs SET lease_until = now() + make_interval(secs => :lease_seconds), updated_at = now()
+WHERE id = :id AND lease_token = :lease_token AND status = 'running'
+RETURNING lease_until;
+
+-- name: complete
+-- No row back: this worker is a zombie and must roll back. For a transactional handler this is the last statement
+-- before COMMIT, so finished_at uses clock_timestamp(): now() would be when the handler's transaction began.
+UPDATE jobs SET status = 'succeeded', finished_at = clock_timestamp(),
+       lease_token = NULL, lease_until = NULL, worker_id = NULL, updated_at = clock_timestamp()
+WHERE id = :id AND lease_token = :lease_token AND status = 'running'
+RETURNING id;
+
+-- name: complete_attempt
+-- Close this worker's own attempt. Runs in the same transaction as the complete or fail it belongs to.
+UPDATE job_attempts SET finished_at = clock_timestamp(), outcome = :outcome, error = left(:error, 500)
+WHERE job_id = :id AND lease_token = :lease_token AND outcome IS NULL;
+
+-- name: fail
+-- Retry with backoff, or go dead when the attempts are used up or the handler said not to retry (:force_dead).
+UPDATE jobs SET
+   status      = CASE WHEN :force_dead OR attempts >= max_attempts THEN 'dead' ELSE 'queued' END,
+   run_at      = CASE WHEN :force_dead OR attempts >= max_attempts THEN run_at ELSE now() + retry_delay(attempts) END,
+   finished_at = CASE WHEN :force_dead OR attempts >= max_attempts THEN now() END,
+   last_error  = left(:error, 500),
+   lease_token = NULL, lease_until = NULL, worker_id = NULL, updated_at = now()
+WHERE id = :id AND lease_token = :lease_token AND status = 'running'
+RETURNING status;
+
+-- name: reap
+-- Take back jobs whose lease ran out: requeue them, or mark them dead. The lost attempt was counted at the claim, so a
+-- job that kills its worker every time runs out of attempts like any other.
+-- SKIP LOCKED leaves alone a job whose own transaction is completing it at this moment.
+WITH expired AS (
+  SELECT id, lease_token FROM jobs
+  WHERE status = 'running' AND lease_until < now()
+  ORDER BY lease_until LIMIT :limit
+  FOR UPDATE SKIP LOCKED
+), reaped AS (
+  UPDATE jobs j SET
+     status      = CASE WHEN j.attempts >= j.max_attempts THEN 'dead' ELSE 'queued' END,
+     run_at      = CASE WHEN j.attempts >= j.max_attempts THEN j.run_at ELSE now() + retry_delay(j.attempts) END,
+     finished_at = CASE WHEN j.attempts >= j.max_attempts THEN now() END,
+     last_error  = 'lease expired (worker ' || j.worker_id || ' presumed dead)',
+     lease_token = NULL, lease_until = NULL, worker_id = NULL, updated_at = now()
+  FROM expired e WHERE j.id = e.id
+  RETURNING j.id, j.status
+), closed AS (
+  UPDATE job_attempts a SET finished_at = now(), outcome = 'lease_expired'
+  FROM expired e WHERE a.job_id = e.id AND a.lease_token = e.lease_token
+)
+SELECT id, status FROM reaped;
+
+-- name: mark_fenced
+-- A worker that found its lease gone says so in the history: "lease_expired" means the worker died, "fenced" that it
+-- was only slow and came back.
+UPDATE job_attempts SET outcome = 'fenced', error = left(:error, 500)
+WHERE job_id = :id AND lease_token = :lease_token AND outcome = 'lease_expired';
+
+-- name: release_lease
+-- Hand an unfinished job back WITHOUT using up an attempt. The attempt row goes too, so numbers stay 1, 2, 3, ...
+-- At shutdown :delay_seconds is 0. For a job type this worker doesn't know it is 30, so that the same worker doesn't
+-- claim the job again at once, over and over.
+WITH released AS (
+  UPDATE jobs SET status = 'queued', attempts = attempts - 1,
+         run_at = now() + make_interval(secs => :delay_seconds),
+         lease_token = NULL, lease_until = NULL, worker_id = NULL, updated_at = now()
+  WHERE id = :id AND lease_token = :lease_token AND status = 'running'
+  RETURNING id
+)
+DELETE FROM job_attempts a USING released r WHERE a.job_id = r.id AND a.lease_token = :lease_token
+RETURNING a.job_id;
+
+-- name: replay_dead
+-- A fresh budget for a dead job. attempts keeps counting, because attempt numbers are unique per job; max_attempts
+-- moves up instead. Fails with 23505 if a newer job has taken this job's dedupe_key.
+UPDATE jobs SET status = 'queued', run_at = now(), finished_at = NULL, last_error = NULL, updated_at = now(),
+       max_attempts = attempts + (SELECT q.max_attempts FROM queues q WHERE q.name = jobs.queue)
+WHERE id = :id AND status = 'dead'
+RETURNING id;
+
+-- name: purge_finished
+-- Delete old jobs, never dead ones. Attempts go with them; a cron slot stays and loses its link. SKIP LOCKED lets two
+-- nodes purge at once without one waiting for the other.
+DELETE FROM jobs WHERE id IN (
+  SELECT id FROM jobs
+  WHERE status IN ('succeeded', 'cancelled') AND finished_at < now() - make_interval(days => :days)
+  ORDER BY finished_at LIMIT :limit
+  FOR UPDATE SKIP LOCKED);
+
+-- name: metrics_depth
+-- One count per status, each from its own partial index. The obvious "WHERE status IN (...) GROUP BY" reads every
+-- finished job in the table.
+SELECT queue, status, sum(n)::bigint AS n FROM (
+  SELECT queue, 'queued' AS status, count(*) AS n FROM jobs
+  WHERE status = 'queued' AND serialization_key IS NULL GROUP BY queue
+  UNION ALL
+  SELECT queue, 'queued', count(*) FROM jobs WHERE status = 'queued' AND serialization_key IS NOT NULL GROUP BY queue
+  UNION ALL
+  SELECT queue, 'running', count(*) FROM jobs WHERE status = 'running' GROUP BY queue
+  UNION ALL
+  SELECT queue, 'dead', count(*) FROM jobs WHERE status = 'dead' GROUP BY queue
+) counts
+GROUP BY queue, status;
+
+-- name: metrics_oldest_ready
+-- How long the longest-waiting ready job has been ready. Zero rows for a queue with nothing ready.
+SELECT queue, EXTRACT(EPOCH FROM now() - min(run_at)) AS oldest_ready_age_seconds
+FROM jobs WHERE status = 'queued' AND run_at <= now() GROUP BY queue;
+
+-- name: metrics_workers_alive
+SELECT count(*) AS alive FROM workers
+WHERE stopped_at IS NULL AND last_heartbeat_at > now() - make_interval(secs => :stale_seconds);
+
+-- name: worker_beat
+-- For dashboards only: leases, not this table, decide who owns a job.
+INSERT INTO workers (id, queues) VALUES (:worker_id, string_to_array(:queues, ','))
+ON CONFLICT (id) DO UPDATE SET queues = EXCLUDED.queues, last_heartbeat_at = now(), stopped_at = NULL;
+
+-- name: worker_stop
+UPDATE workers SET stopped_at = now() WHERE id = :worker_id;
+
+-- name: schedule_due
+-- A cron tick, part 1 of 4. All four run in one transaction, so the row locks taken here last until it commits and
+-- two schedulers never work on the same schedule. db_now is the only clock the tick uses.
+SELECT id, cron_expr, timezone, queue, job_type, payload, missed_run_policy, catch_up_limit, grace_seconds,
+       next_run_at, now() AS db_now
+FROM schedules
+WHERE enabled AND next_run_at <= now()
+ORDER BY next_run_at
+LIMIT :limit
+FOR UPDATE SKIP LOCKED;
+
+-- name: schedule_run_record
+-- Part 2: record a due time. No row back: it was already recorded, so don't enqueue.
+INSERT INTO schedule_runs (schedule_id, scheduled_for, outcome)
+VALUES (:schedule_id, :scheduled_for, :outcome)
+ON CONFLICT DO NOTHING
+RETURNING scheduled_for;
+
+-- name: schedule_run_link
+-- Part 3: after enqueueing the job, link it to its slot.
+UPDATE schedule_runs SET job_id = :job_id WHERE schedule_id = :schedule_id AND scheduled_for = :scheduled_for;
+
+-- name: schedule_advance
+-- Part 4: move next_run_at past everything this tick handled.
+UPDATE schedules SET next_run_at = :next_run_at WHERE id = :id;

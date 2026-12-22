@@ -1,11 +1,11 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: P3 (the V1 migration)   Last updated: 2026-12-22
+Project: TaskRelay   Step: P4 (the statements and their tests)   Last updated: 2026-12-22
 
 ## Checkpoint gates
 
 - [x] Design doc: schema, invariants, failure list (`docs/design.md`)
-- [ ] Schema and statement tests green on CI
+- [x] Schema and statement tests (`schema/`, `statements/`; green in the build sandbox, CI runs them from this commit)
 - [ ] Core path implemented (code written with Claude; reviewed and committed by me)
 - [ ] Invariant queries green on CI, and each one seen failing on planted damage
 - [ ] Mutation checks: 0 of 11 mutants behave as predicted
@@ -22,8 +22,8 @@ Project: TaskRelay   Step: P3 (the V1 migration)   Last updated: 2026-12-22
 | P1 | `docs: add TaskRelay design doc (schema, invariants, failure list)` | done |
 | P2 | `chore: scaffold two-module build with Flyway, Testcontainers and CI` | done |
 | P3 | `feat(db): add jobs, queues and attempts schema with lease, dedupe and status constraints` | done |
-| P4 | `test(db): schema and statement tests for claim, fencing, retry and reaping` | next |
-| P5 | `docs: add invariants and failure-mode tables` | |
+| P4 | `test(db): schema and statement tests for claim, fencing, retry and reaping` | done |
+| P5 | `docs: add invariants and failure-mode tables` | next |
 | W1 | enqueue, claim, exclusive claims | |
 | W2 | slot pool and poller, heartbeat, fenced completion, retry, reaper | |
 | W3 | zombie, graceful shutdown, dead-letter replay, invariant queries | |
@@ -51,16 +51,19 @@ Project: TaskRelay   Step: P3 (the V1 migration)   Last updated: 2026-12-22
 | 2026-12-22 | Build sandbox | The dead-letter list among 1,000,000 finished jobs | 14,781 buffers and 70 ms without an index on dead jobs; 2 buffers and 0.05 ms with one. Counting jobs by status for the metrics had the same problem (86 ms) |
 | 2026-12-22 | Build sandbox | P3: `./mvnw verify` in a clean folder with an empty Maven cache | 9 tests green (6 in the core, 3 in the app) |
 | 2026-12-22 | Build sandbox | P3: the P3 image started on a database volume left behind by P2 | V1 applied, six tables; the API healthy |
+| 2026-12-22 | Build sandbox | P4: `./mvnw verify` in a clean folder with an empty Maven cache | 144 tests green (141 in the core, 3 in the app) |
+| 2026-12-22 | Build sandbox | P4: 78 statement mutants (one condition, order, lock or value changed at a time in `statements.sql`), all core tests against each | 75 of 78 caught, the plan's M1 to M11 among them. The 3 survivors were predicted. Dropping `id` from the claim's `ORDER BY`, or the final `ORDER BY`, changes nothing today, because the index already returns that order; `ORDER BY` makes it a guarantee. Dropping `status = 'running'` from `complete` changes nothing, because a job that isn't running has no token to match. A fourth survived the first run: the keyed claim took jobs without a key, and the test claimed only once. It now claims until nothing is left, and the mutant fails it |
+| 2026-12-22 | Build sandbox | P4: 44 schema mutants (each CHECK, key, index, foreign key action, status move and part of `retry_delay` removed or weakened in V1) | 44 of 44 caught |
 
 ## This step
 
-Done:      V1: six tables, ten indexes (besides primary keys and UNIQUE constraints), `retry_delay()` and the status
-           trigger. It's the plan's schema with four changes, listed in design.md section 3. `MigrationTest` checks that
-           it applies and that every table, index and trigger is there. From here on V1 is never edited; changes go
-           into a new migration.
-           The demo migration (V2, in the app) comes with the demo handlers in week 2.
-           CI no longer cancels a commit's build on `main` when the next commit is pushed.
-Next:      P4, the statements and one test per rule and per statement.
+Done:      `statements.sql`: the queue's 21 statements, from the plan's checked file, with the changes listed in design.md
+           section 7. `SqlFile`, `SqlStatement` and `Query` read and run them. One test class per part of the schema and
+           per group of statements; a last test fails if a statement was never run.
+           The plan had these tests failing on `main` until week 1 wrote the statements. `main` stays green at every
+           commit, so tests and statements came together, and each test was seen failing with the mutants above.
+           Weeks 1 to 3 build the Java on top: what a program calls, and the worker.
+Next:      P5, the invariant and failure tables.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,

@@ -6,9 +6,9 @@ effect applied exactly once.
 
 [![ci](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml/badge.svg)](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml)
 
-**Status: under construction.** The first paragraph is the goal, not yet a result: today the project skeleton builds,
-tests and runs. The queue is added one step at a time; [docs/STATUS.md](docs/STATUS.md) says where it is, and
-[docs/design.md](docs/design.md) is the design it follows.
+**Status: under construction.** The first paragraph is the goal, not yet a result: today the database schema and the SQL
+of the queue are there, each rule and statement with its tests, and no worker runs yet. The queue is added one step at a
+time; [docs/STATUS.md](docs/STATUS.md) says where it is, and [docs/design.md](docs/design.md) is the design it follows.
 
 ## Run it
 
