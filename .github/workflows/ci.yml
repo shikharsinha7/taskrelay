@@ -34,12 +34,7 @@ jobs:
           name: surefire-reports
           path: "**/target/surefire-reports"
           if-no-files-found: ignore
-
-  docker-build:
-    needs: test
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - name: Build the app image
-        run: docker build -t taskrelay:ci .
+      # In this job and not in one of its own, because here ~/.m2 already holds Maven and every dependency. On its own the
+      # image build downloaded them all again, and it failed whenever Maven Central said 429 (too many requests).
+      - name: Build the app image from the Maven files the tests have just used
+        run: docker build --build-context "m2=$HOME/.m2" -t taskrelay:ci .

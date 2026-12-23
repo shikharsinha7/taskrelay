@@ -1,12 +1,12 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W2.5 (reaper, and workers in the app)   Last updated: 2026-12-22
+Project: TaskRelay   Step: W3.0 (CI: the image build downloads nothing)   Last updated: 2026-12-23
 
 ## Checkpoint gates
 
 - [x] Design doc: schema, invariants, failure list (`docs/design.md`)
 - [x] Schema and statement tests (`schema/`, `statements/`) green on CI, run #3
-- [ ] Core path implemented (code written with Claude; reviewed and committed by me)
+- [x] Core path implemented (code written with Claude; reviewed and committed by me)
 - [ ] Invariant queries green on CI, and each one seen failing on planted damage
 - [ ] Mutation checks: 0 of 11 mutants behave as predicted
 - [ ] Chaos run with real `SIGKILL`s clean on my laptop (100,000 jobs)
@@ -32,6 +32,7 @@ Project: TaskRelay   Step: W2.5 (reaper, and workers in the app)   Last updated:
 | W2.3 | `feat(worker): fenced completion for plain and transactional handlers` | done |
 | W2.4 | `feat(retry): equal-jitter backoff, dead state and permanent failures` | done |
 | W2.5 | `feat(reaper): requeue expired leases and count the crashed attempt` | done |
+| W3.0 | `ci: build the image from the Maven files the tests have downloaded` (not in the plan) | done |
 | W3.1 | `test(fencing): zombie worker is rejected and its transactional effect rolls back` | next |
 | W3.2 | `feat(worker): graceful shutdown releases unfinished jobs without burning attempts` | |
 | W3.3 | `feat(dlq): replay dead jobs with a fresh budget and intact history` | |
@@ -93,13 +94,16 @@ Project: TaskRelay   Step: W2.5 (reaper, and workers in the app)   Last updated:
 | 2026-12-22 | Build sandbox | W2.5: `docker compose up --build -d --wait` without an image or a volume | PostgreSQL, the API and two workers healthy |
 | 2026-12-22 | Build sandbox | W2.5: 30 jobs of 5 s, a lease of 5 s; one worker killed with `SIGKILL` and the other paused for 14 s, both with 5 jobs running | 30 succeeded, 30 effects for 30 different jobs. The history: 5 attempts `lease_expired` (the killed worker), 5 `fenced` (the paused one), 30 `succeeded` |
 | 2026-12-22 | Build sandbox | W2.5: 30 jobs of 5 s, a lease of 3 s; PostgreSQL paused for 12 s with 10 jobs running | the workers gave their jobs up 3 s after the last answer; in the end 30 succeeded, 30 effects for 30 different jobs, 1 attempt `fenced` |
+| 2026-12-23 | GitHub Actions | CI runs #8 to #12 (W2.1 to W2.5) | green, but #10 (W2.3) and #12 (W2.5) only at the second attempt. In both, the job `docker-build` was red at the first: the image build started without a Maven cache, and Maven Central answered 429 (too many requests) when it downloaded Maven. The tests had passed both times. Step W3.0 removes that download |
+| 2026-12-23 | GitHub | W2.1 to W2.5 pushed; `main` compared with the W2.5 snapshot | identical |
+| 2026-12-23 | Build sandbox | W3.0: the image built without a cache and without a route to Maven Central, before and after the change | before: fails while downloading Maven, as on CI. After, with the `~/.m2` that `./mvnw verify` had just filled from nothing: builds |
+| 2026-12-23 | Build sandbox | W3.0: the same Dockerfile without that `~/.m2`, as on a laptop | the first build downloads everything, the next ones nothing, and a build cache from before this change is still used. Then `docker compose up -d --wait`: PostgreSQL, the API and two workers healthy |
 
 ## This step
 
-Done:      `Reaper` takes back the jobs of workers that went silent. A worker runs one, and so does the API. The app can be a
-           worker now (`taskrelay.worker.enabled`), and Compose starts two. Week 2 is finished.
-Next:      Week 3: W3.1, a whole worker as the zombie; then the graceful shutdown, replaying dead jobs, and the invariant
-           queries.
+Done:      The image build on CI takes Maven and the dependencies from the tests' `~/.m2` instead of downloading them again.
+           It is a step of the `test` job now, and there is no `docker-build` job any more.
+Next:      W3.1, a whole worker as the zombie.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
