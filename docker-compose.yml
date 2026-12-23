@@ -68,6 +68,9 @@ services:
       <<: *app-environment
       TASKRELAY_WORKER_ENABLED: "true"
       JAVA_TOOL_OPTIONS: "-Xmx192m"
+    # Between SIGTERM and SIGKILL. A worker needs 25 s at most (taskrelay.worker.shutdown-grace, and 5 s for the handlers it
+    # has to interrupt); Docker's default is 10.
+    stop_grace_period: 30s
     deploy:
       replicas: 2
     mem_limit: 320m

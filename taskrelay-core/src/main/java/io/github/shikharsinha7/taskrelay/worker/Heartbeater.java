@@ -58,6 +58,11 @@ final class Heartbeater implements AutoCloseable {
         jobs.remove(job);
     }
 
+    /** Interrupts all handlers that are running now, because the worker is closing. Their leases are renewed until they end. */
+    void stopHandlers() {
+        jobs.forEach(RunningJob::stop);
+    }
+
     /** Renews every lease that is due. */
     Duration beat() {
         long now = clock.getAsLong();

@@ -12,7 +12,6 @@ import io.github.shikharsinha7.taskrelay.support.TestQueue;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -187,29 +186,6 @@ class WorkerTest {
             await().untilAsserted(() -> assertThat(queue.status(next)).isEqualTo("succeeded"));
             assertThat(queue.status(taken)).isEqualTo("queued");
         }
-    }
-
-    /** The job outlives two leases while the worker is closing, so its heartbeats have to go on until the end. */
-    @Test
-    void closingWaitsForTheRunningJobKeepsItsLeaseAndClaimsNoOther() throws Exception {
-        queue.setLeaseSeconds(1);
-        long first = queue.enqueue();
-        CountDownLatch started = new CountDownLatch(1);
-        AtomicBoolean hadItsLeaseAtTheEnd = new AtomicBoolean();
-        Worker worker = builder().slots(1).handler("test", job -> {
-            started.countDown();
-            Thread.sleep(2500);
-            hadItsLeaseAtTheEnd.set(queue.job(first).time("lease_until").isAfter(Instant.now()));
-        }).start();
-        started.await();
-        long second = queue.enqueue();
-
-        worker.close();
-
-        assertThat(hadItsLeaseAtTheEnd).isTrue();
-
-        assertThat(queue.status(first)).isEqualTo("succeeded");
-        assertThat(queue.status(second)).isEqualTo("queued");
     }
 
     @Test

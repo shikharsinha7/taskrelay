@@ -5,9 +5,9 @@ import io.github.shikharsinha7.taskrelay.JobContext;
 /**
  * A claimed job while its handler runs: what the handler sees of it, and what the heartbeater knows about its lease.
  *
- * <p>Two threads meet here. The slot's thread runs the handler, and the heartbeater may have to interrupt it. Every method
- * is synchronized, so an interrupt comes either before {@link #handlerEnded()}, which clears it, or not at all. It can't
- * hit the job that the same thread runs next.
+ * <p>Threads meet here. The slot's thread runs the handler, and the heartbeater, or whoever closes the worker, may have to
+ * interrupt it. Every method is synchronized, so an interrupt comes either before {@link #handlerEnded()}, which clears it,
+ * or not at all. It can't hit the job that the same thread runs next.
  *
  * <p>All times are {@code System.nanoTime()}. They are compared by subtracting, because that clock may overflow.
  */
@@ -18,6 +18,7 @@ final class RunningJob implements JobContext {
 
     private Thread handler; // null once the handler has ended
     private String lostBecause; // null while the lease is ours, as far as we know
+    private boolean stopped;
     private long deadline;
     private long nextBeat;
 
@@ -62,6 +63,22 @@ final class RunningJob implements JobContext {
         if (handler != null) {
             handler.interrupt();
         }
+    }
+
+    /**
+     * This worker is closing, and the handler has had its time. The job is still ours, so the handler isn't told that the
+     * lease is lost. Does nothing if the lease was lost before: then that is why the handler ends.
+     */
+    synchronized void stop() {
+        if (handler != null && lostBecause == null) {
+            stopped = true;
+            handler.interrupt();
+        }
+    }
+
+    /** True if {@link #stop()} interrupted the handler. */
+    synchronized boolean wasStopped() {
+        return stopped;
     }
 
     /** Called by the handler's thread. From here on nobody interrupts it, and an interrupt that came just now is gone. */

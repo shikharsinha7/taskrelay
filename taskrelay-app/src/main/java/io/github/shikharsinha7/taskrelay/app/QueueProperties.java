@@ -12,7 +12,10 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties("taskrelay")
 public record QueueProperties(Duration reapEvery, WorkerProperties worker) {
 
-    /** @param enabled whether this process runs jobs */
-    public record WorkerProperties(boolean enabled, List<String> queues, int slots) {
+    /**
+     * @param enabled       whether this process runs jobs
+     * @param shutdownGrace how long running jobs may go on once the process has been asked to stop
+     */
+    public record WorkerProperties(boolean enabled, List<String> queues, int slots, Duration shutdownGrace) {
     }
 }

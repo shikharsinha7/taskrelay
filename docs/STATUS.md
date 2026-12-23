@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W3.1 (a whole worker as the zombie)   Last updated: 2026-12-23
+Project: TaskRelay   Step: W3.2 (graceful shutdown)   Last updated: 2026-12-23
 
 ## Checkpoint gates
 
@@ -34,8 +34,8 @@ Project: TaskRelay   Step: W3.1 (a whole worker as the zombie)   Last updated: 2
 | W2.5 | `feat(reaper): requeue expired leases and count the crashed attempt` | done |
 | W3.0 | `ci: build the image from the Maven files the tests have downloaded` (not in the plan) | done |
 | W3.1 | `test(fencing): zombie worker is rejected and its transactional effect rolls back` | done |
-| W3.2 | `feat(worker): graceful shutdown releases unfinished jobs without burning attempts` | next |
-| W3.3 | `feat(dlq): replay dead jobs with a fresh budget and intact history` | |
+| W3.2 | `feat(worker): graceful shutdown releases unfinished jobs without burning attempts` | done |
+| W3.3 | `feat(dlq): replay dead jobs with a fresh budget and intact history` | next |
 | W3.4 | `test(invariants): verify queries plus corruption tests that prove they can fail` | |
 | W4 | chaos, mutants, API, the Compose `SIGKILL` run; tag `v0.1-core` | |
 | W5 | priorities, pause, cancel, serialization keys | |
@@ -100,13 +100,19 @@ Project: TaskRelay   Step: W3.1 (a whole worker as the zombie)   Last updated: 2
 | 2026-12-23 | Build sandbox | W3.0: the same Dockerfile without that `~/.m2`, as on a laptop | the first build downloads everything, the next ones nothing, and a build cache from before this change is still used. Then `docker compose up -d --wait`: PostgreSQL, the API and two workers healthy |
 | 2026-12-23 | Build sandbox | W3.1: `./mvnw verify` in a clean folder with an empty Maven cache | 267 tests green (257 in the core, 10 in the app) |
 | 2026-12-23 | Build sandbox | W3.1: `ZombieWorkerTest` alone against 14 mutants of the claim, the completion, the reaper and the runner | 13 of 14 caught. The survivor closes attempts without looking at the token, which makes no difference here, because the reaper has closed the zombie's attempt already; `FencingStatementTest` catches it. A completion that ignores the token (M1) is noticed only when the zombie wakes up while the second worker is still busy. Once the job is finished, its status alone turns the zombie away |
+| 2026-12-23 | Build sandbox | W3.2: the plan's `release_lease` with two jobs waiting: the first is claimed and released at once | the second one is claimed next. The release set `run_at` to now, so a job that a deploy interrupts would go to the end of the line, every time. Without a delay it keeps its `run_at` now |
+| 2026-12-23 | Build sandbox | W3.2: `./mvnw verify` in a clean folder with an empty Maven cache | 283 tests green (272 in the core, 11 in the app) |
+| 2026-12-23 | Build sandbox | W3.2: 36 mutants (the interrupt and what it's called, the release, the order and the time limits of closing, the statement) | 36 of 36 caught, one of them because the tests hang. One survived at first: nothing checked that the 20 s include the time the poller needs to stop. `WorkerShutdownTest.theGraceIsCountedFromTheMomentItIsAskedToClose` does |
+| 2026-12-23 | Build sandbox | W3.2: `docker stop` on a Compose worker with 5 jobs of 5 s running, 20 in all | stopped after 3.2 s, when its jobs were done, exit code 143; 20 succeeded, 20 effects, 20 attempts |
+| 2026-12-23 | Build sandbox | W3.2: the same with a grace of 1 s | stopped after 1.2 s; its 5 jobs were queued again at once with 0 attempts, and the other worker did them. 20 succeeded, 20 effects, 20 attempts |
+| 2026-12-23 | Build sandbox | W3.2: the same with the default grace, and 5 handlers that hang in an `INSERT`, because another session has locked the table | stopped after 25.2 s, exit code 143 and not 137, so Docker never had to use `SIGKILL`. The 5 jobs stayed `running` until their leases ended and were then done by the other worker. 10 succeeded, 10 effects; 5 attempts `lease_expired`, 10 `succeeded` |
 
 ## This step
 
-Done:      `ZombieWorkerTest`: a whole worker loses its network in the middle of a job, a second one does the job, and the
-           first comes back. One effect is left, and the attempts read `fenced` and `succeeded`. The mutant table in
-           design.md, flattened by a formatting script in W2.5, is a table again.
-Next:      W3.2, the graceful shutdown.
+Done:      A worker that is asked to stop claims nothing more, gives its handlers 20 s, interrupts the rest and puts their jobs
+           back without counting the attempt. A handler that ignores the interrupt keeps its job until the lease ends.
+           Compose waits 30 s before it kills a worker.
+Next:      W3.3, replaying dead jobs.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,

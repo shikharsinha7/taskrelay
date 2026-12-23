@@ -102,6 +102,31 @@ class RunningJobTest {
         assertThat(Thread.currentThread().isInterrupted()).isFalse();
     }
 
+    /** The worker is closing. The job is still ours, and its lease has to be renewed until the handler has ended. */
+    @Test
+    void stoppingInterruptsTheHandlerWithoutCallingTheLeaseLost() {
+        job.stop();
+
+        assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        assertThat(job.wasStopped()).isTrue();
+        assertThat(job.isLeaseLost()).isFalse();
+        assertThat(job.isBeatDue(SENT + 10 * SECOND)).isTrue();
+    }
+
+    /** Then the end of the handler has nothing to do with the worker's closing, and must not be put down to it. */
+    @Test
+    void aJobThatHasEndedOrIsLostCannotBeStopped() {
+        job.handlerEnded();
+        job.stop();
+        assertThat(Thread.currentThread().isInterrupted()).isFalse();
+        assertThat(job.wasStopped()).isFalse();
+
+        RunningJob lost = runningJob(30);
+        lost.loseLease("planted");
+        lost.stop();
+        assertThat(lost.wasStopped()).isFalse();
+    }
+
     /**
      * Both at the same moment, many times: whoever comes first, the thread goes on to its next job without an interrupt. The
      * two threads start each round by spinning on a counter, because a barrier would let one of them go too early.

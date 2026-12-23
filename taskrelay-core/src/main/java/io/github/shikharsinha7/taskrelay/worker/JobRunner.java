@@ -34,6 +34,8 @@ final class JobRunner {
     private final Map<String, JobHandler> plain;
     private final Map<String, TransactionalJobHandler> transactional;
 
+    private boolean stopping; // guarded by this
+
     JobRunner(QueueDatabase database, Heartbeater heartbeater, Map<String, JobHandler> plain,
             Map<String, TransactionalJobHandler> transactional) {
         this.database = database;
@@ -44,11 +46,16 @@ final class JobRunner {
 
     void run(ClaimedJob claim) {
         if (!plain.containsKey(claim.type()) && !transactional.containsKey(claim.type())) {
-            giveBack(claim);
+            log.warn("no handler for {}; giving it back for {} s", claim, UNKNOWN_TYPE_DELAY.toSeconds());
+            giveBack(claim, UNKNOWN_TYPE_DELAY);
             return;
         }
         RunningJob job = new RunningJob(claim);
-        heartbeater.add(job);
+        if (!mayStart(job)) {
+            log.info("{} was claimed just before this worker had to stop; giving it back", job);
+            giveBack(claim, Duration.ZERO);
+            return;
+        }
         try {
             boolean completed = plain.containsKey(claim.type())
                     ? runPlain(plain.get(claim.type()), job)
@@ -57,12 +64,35 @@ final class JobRunner {
                 log.debug("{} succeeded", job);
             } else {
                 log.warn("{} was not this worker's any more when it was done; its result is thrown away", job);
-                noteThatWeCameBack(job);
+                noteThatWeCameBack(claim);
             }
         } catch (Throwable e) { // whatever a handler throws, an Error too, is a failure of its job and not of this worker
             handlerEnded(job);
-            failed(job, e);
+            if (job.wasStopped() && !(e instanceof PermanentFailure)) {
+                log.info("{} was stopped because this worker is closing; giving it back ({})", job, e.toString());
+                giveBack(claim, Duration.ZERO);
+            } else {
+                failed(job, e);
+            }
         }
+    }
+
+    /**
+     * For a worker that is closing: interrupts the handlers and starts no more. A handler that ends with an exception now
+     * hasn't failed. Its job goes back to the queue with its attempt. One that returns has done its work after all, and one
+     * that ignores the interrupt goes on: its work may still happen, so its job must not run anywhere else yet.
+     */
+    synchronized void stopHandlers() {
+        stopping = true;
+        heartbeater.stopHandlers();
+    }
+
+    /** In one step with the above, so that no handler can start unseen while the others are being interrupted. */
+    private synchronized boolean mayStart(RunningJob job) {
+        if (!stopping) {
+            heartbeater.add(job);
+        }
+        return !stopping;
     }
 
     private boolean runPlain(JobHandler handler, RunningJob job) throws Exception {
@@ -142,7 +172,7 @@ final class JobRunner {
         }
         if (status.isEmpty()) {
             log.warn("{} failed, but it was not this worker's any more, or it had been completed already", job, reason);
-            noteThatWeCameBack(job);
+            noteThatWeCameBack(job.claim());
         } else if (status.get().equals("dead")) {
             log.error("{} failed and is dead", job, reason);
         } else {
@@ -157,19 +187,24 @@ final class JobRunner {
     }
 
     /** The reaper has closed the attempt as if this worker had died. It hasn't, it was only slow, and the history says so. */
-    private void noteThatWeCameBack(RunningJob job) {
+    private void noteThatWeCameBack(ClaimedJob job) {
         try {
-            database.run((sql, connection) -> sql.markFenced(connection, job.claim(), "came back after losing its lease"));
+            database.run((sql, connection) -> sql.markFenced(connection, job, "came back after losing its lease"));
         } catch (SQLException e) {
             log.warn("could not note in the history of {} that its worker came back: {}", job, e.toString());
         }
     }
 
-    /** Not a failure: during a deploy an old worker can meet a job that only the new ones know. It costs no attempt. */
-    private void giveBack(ClaimedJob claim) {
-        log.warn("no handler for {}; giving it back for {} s", claim, UNKNOWN_TYPE_DELAY.toSeconds());
+    /**
+     * Not a failure, so it costs no attempt: the worker is closing, or it is an old one that has met a job which only the new
+     * ones know. If the job isn't ours any more, this changes nothing, like any other write.
+     */
+    private void giveBack(ClaimedJob claim, Duration delay) {
         try {
-            database.run((sql, connection) -> sql.releaseLease(connection, claim, UNKNOWN_TYPE_DELAY));
+            if (!database.run((sql, connection) -> sql.releaseLease(connection, claim, delay))) {
+                log.warn("{} was not this worker's any more when it was to be given back", claim);
+                noteThatWeCameBack(claim);
+            }
         } catch (SQLException e) {
             log.warn("could not give {} back; it stays here until its lease ends: {}", claim, e.toString());
         }

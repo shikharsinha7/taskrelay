@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
 
+import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -72,17 +73,34 @@ class SlotPoolTest {
     }
 
     @Test
-    void closingWaitsForTheRunningJobs() {
-        AtomicBoolean finished = new AtomicBoolean();
-        SlotPool slots = new SlotPool(1);
-        slots.run(() -> {
-            sleep(300);
-            finished.set(true);
-        });
+    void itIsIdleOnceTheLastJobHasEnded() {
+        CountDownLatch end = new CountDownLatch(1);
+        try (SlotPool slots = new SlotPool(2)) {
+            assertThat(slots.awaitIdle(Duration.ZERO)).as("nothing has started yet").isTrue();
+            slots.run(() -> await(end));
+            slots.run(() -> sleep(100));
 
-        slots.close();
+            assertThat(slots.awaitIdle(Duration.ofMillis(300))).as("one is still running").isFalse();
+            end.countDown();
+            assertThat(slots.awaitIdle(Duration.ofSeconds(10))).isTrue();
+        }
+    }
 
-        assertThat(finished).isTrue();
+    /** Whoever closes the worker may be in a hurry. */
+    @Test
+    void anInterruptEndsTheWaitForTheLastJob() {
+        CountDownLatch end = new CountDownLatch(1);
+        try (SlotPool slots = new SlotPool(1)) {
+            slots.run(() -> await(end));
+            Thread.currentThread().interrupt();
+            long start = System.nanoTime();
+
+            assertThat(slots.awaitIdle(Duration.ofSeconds(10))).isFalse();
+
+            assertThat(Thread.interrupted()).as("still set, and now cleared").isTrue();
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(5));
+            end.countDown();
+        }
     }
 
     private static void await(CyclicBarrier barrier) {

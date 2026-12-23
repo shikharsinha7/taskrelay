@@ -142,7 +142,10 @@ public final class Statements {
         return owned("mark_fenced", connection, job).set("error", error).update() == 1;
     }
 
-    /** Puts the job back without using up the attempt. Nobody claims it before the delay is over. False: not ours. */
+    /**
+     * Puts the job back without using up the attempt. Nobody claims it before the delay is over; without a delay it keeps its
+     * place in the queue. False means it isn't this worker's any more.
+     */
     public boolean releaseLease(Connection connection, ClaimedJob job, Duration delay) throws SQLException {
         return owned("release_lease", connection, job).set("delay_seconds", delay.toSeconds())
                 .first(row -> true).isPresent();

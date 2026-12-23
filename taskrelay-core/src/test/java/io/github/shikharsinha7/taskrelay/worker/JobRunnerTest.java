@@ -288,6 +288,95 @@ class JobRunnerTest {
         assertThat(queue.status(id)).isEqualTo("succeeded");
     }
 
+    // ---- when the worker is closing. A handler here interrupts itself through the runner, which is as good as another thread
+
+    @Test
+    void aJobClaimedAtTheLastMomentIsGivenBackAndNotStarted() throws SQLException {
+        long id = queue.enqueue();
+        AtomicBoolean ran = new AtomicBoolean();
+        JobRunner runner = runner(new QueueDatabase(pool), Map.of("test", job -> ran.set(true)), Map.of());
+        ClaimedJob claim = claim();
+        runner.stopHandlers();
+
+        runner.run(claim);
+
+        assertThat(ran).isFalse();
+        assertThat(queue.status(id)).isEqualTo("queued");
+        assertThat(queue.job(id).number("attempts")).isZero();
+        assertThat(outcomes(id)).isEmpty();
+    }
+
+    /** It was told to stop, but it had finished already, or it finished instead. Either way the work is done. */
+    @Test
+    void aHandlerThatReturnsAfterItWasToldToStopHasDoneItsJob() throws SQLException {
+        long id = queue.enqueue();
+        JobRunner[] runner = new JobRunner[1];
+        runner[0] = runner(new QueueDatabase(pool), Map.of(), Map.of("test", (job, transaction) -> {
+            insertEffect(transaction, id);
+            runner[0].stopHandlers();
+        }));
+
+        runner[0].run(claim());
+
+        assertThat(queue.status(id)).isEqualTo("succeeded");
+        assertThat(effects(id)).isEqualTo(1);
+    }
+
+    /** While the handler had its time, the lease ran out and somebody else got the job. Giving it back would take it from them. */
+    @Test
+    void aJobThatIsSomebodyElsesIsNotGivenBack() throws SQLException {
+        long id = queue.enqueue();
+        Row[] theirs = new Row[1];
+        JobRunner[] runner = new JobRunner[1];
+        runner[0] = runner(new QueueDatabase(pool), Map.of("test", job -> {
+            theirs[0] = somebodyElseTakes(id);
+            runner[0].stopHandlers();
+            Thread.sleep(10_000);
+        }), Map.of());
+
+        runner[0].run(claim());
+
+        assertThat(queue.job(id)).isEqualTo(theirs[0]);
+        assertThat(outcomes(id)).containsExactly("fenced", null);
+    }
+
+    /** The worker had given the job up before it was asked to close. Its last error should say so. */
+    @Test
+    void aJobThatWasLostBeforeIsAFailureAndNotAShutdown() throws SQLException {
+        long id = queue.enqueue();
+        JobRunner[] runner = new JobRunner[1];
+        runner[0] = runner(new QueueDatabase(pool), Map.of("test", job -> {
+            skipped.addAndGet(Duration.ofSeconds(30).toNanos());
+            heartbeater.watch();
+            runner[0].stopHandlers();
+            Thread.sleep(10_000);
+        }), Map.of());
+
+        runner[0].run(claim());
+
+        assertThat(queue.job(id).text("last_error")).startsWith("no heartbeat got through for 30 s");
+        assertThat(outcomes(id)).containsExactly("failed");
+    }
+
+    @Test
+    void ifAJobCannotBeGivenBackItsLeaseTakesCareOfIt() throws SQLException {
+        long id = queue.enqueue();
+        ClaimedJob claim = claim();
+        JobRunner[] runner = new JobRunner[1];
+        DataSource gone = connections(real -> {
+            throw new SQLException("planted: the database is not there");
+        });
+        runner[0] = runner(new QueueDatabase(gone), Map.of("test", job -> {
+            runner[0].stopHandlers();
+            Thread.sleep(10_000);
+        }), Map.of());
+
+        runner[0].run(claim);
+
+        assertThat(queue.status(id)).isEqualTo("running");
+        assertThat(outcomes(id)).containsOnlyNulls();
+    }
+
     // ---- when the database misbehaves at the worst moment
 
     /**

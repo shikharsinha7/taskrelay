@@ -7,11 +7,12 @@ effect applied exactly once.
 [![ci](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml/badge.svg)](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml)
 
 **Status: under construction.** The first paragraph is the goal, not yet a result. Today workers claim jobs, run them,
-keep their leases alive, retry failures and take over the jobs of a worker that died. The big run that kills workers at
-random, the REST API, cron and the metrics are still to come. The queue is added one step at a time;
-[docs/STATUS.md](docs/STATUS.md) says where it is, and [docs/design.md](docs/design.md) is the design it follows.
-[docs/invariants.md](docs/invariants.md) lists what it guarantees, with the test behind each guarantee, and
-[docs/failure-modes.md](docs/failure-modes.md) what can go wrong and what happens then.
+keep their leases alive, retry failures, take over the jobs of a worker that died, and hand unfinished jobs back when
+they are shut down. The big run that kills workers at random, the REST API, cron and the metrics are still to come. The
+queue is added one step at a time; [docs/STATUS.md](docs/STATUS.md) says where it is, and
+[docs/design.md](docs/design.md) is the design it follows. [docs/invariants.md](docs/invariants.md) lists what it
+guarantees, with the test behind each guarantee, and [docs/failure-modes.md](docs/failure-modes.md) what can go wrong
+and what happens then.
 
 ## Run it
 
@@ -37,6 +38,9 @@ does them. The history shows both attempts:
 docker compose exec postgres psql -U relay_owner -d taskrelay -c \
   "SELECT job_id, attempt_no, worker_id, outcome FROM job_attempts ORDER BY job_id, attempt_no"
 ```
+
+A worker that is stopped properly loses no time. `docker stop taskrelay-worker-2` gives its jobs 20 seconds to finish, and
+puts those that don't back into the queue at once, without counting the attempt.
 
 ## Run the tests
 

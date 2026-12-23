@@ -1,7 +1,9 @@
 package io.github.shikharsinha7.taskrelay.worker;
 
+import java.time.Duration;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -57,9 +59,22 @@ final class SlotPool implements AutoCloseable {
         notifyAll();
     }
 
-    /** Takes no more jobs, and waits for the running ones to end. */
+    /** Waits until no job is running, but no longer than this. Returns whether that is so. An interrupt ends the wait. */
+    synchronized boolean awaitIdle(Duration atMost) {
+        long end = System.nanoTime() + atMost.toNanos();
+        try {
+            while (busy > 0 && end - System.nanoTime() > 0) {
+                TimeUnit.NANOSECONDS.timedWait(this, end - System.nanoTime());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return busy == 0;
+    }
+
+    /** Takes no more jobs. Those that are running go on, and each thread ends when its job does. */
     @Override
     public void close() {
-        threads.close();
+        threads.shutdown();
     }
 }

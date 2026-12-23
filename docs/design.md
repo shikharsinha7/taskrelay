@@ -110,7 +110,7 @@ every chaos run.
 | T-INV-9 | After failed attempt `a`, the job waits between 2^(a-1) and 2^a seconds, never more than 4,096. | `retry_delay()` in SQL | 2,000 draws at several values of `a` |
 | T-INV-10 | A dead job says why and when. A replay keeps the history and grants `queues.max_attempts` more attempts. | CHECKs; the `replay_dead` statement | `v_dead_have_reason`; replay tests |
 | T-INV-11 | A schedule's due time fires at most once, and a slot marked `ENQUEUED` has its job. | Primary key of `schedule_runs`; one transaction per tick | Three competing schedulers; `v_schedule_runs_linked` |
-| T-INV-12 | Giving a job back (shutdown, unknown type) doesn't use up an attempt, and a delayed release isn't claimed early. | The `release_lease` statement | Statement tests; shutdown tests |
+| T-INV-12 | Giving a job back (shutdown, unknown type) doesn't use up an attempt. Without a delay the job keeps its place in the queue; with one it isn't claimed early. | The `release_lease` statement | Statement tests; shutdown tests |
 
 **What it does not promise**
 
@@ -170,6 +170,7 @@ plan; the rest came up while writing this document.
 | T-F-37 | One of the queue's own statements waits too long: behind a lock on the whole table, or for an answer that got lost | After 5 s PostgreSQL is asked to cancel it; if the network is silent too, the driver gives the connection up. A handler's own SQL has no limit | Errors in the worker's log |
 | T-F-38 | A transactional handler commits by itself, or asks for a stricter isolation level | Refused. A commit of its own would survive a rejected completion; in REPEATABLE READ the completion fails once a heartbeat has changed the job's row | The job fails with `UnsupportedOperationException` |
 | T-F-39 | A worker freezes with its handler's transaction open, and that transaction has a foreign key to its job | The reaper and the claim take `FOR NO KEY UPDATE`, which goes together with a foreign key's lock. `FOR UPDATE` would step over the job for as long as the frozen worker stays connected | Expired running jobs |
+| T-F-40 | A worker that is shutting down is killed before it has given its jobs back | As after any crash: the leases end, and the attempts count. Avoided by giving it more time than it needs | Expired leases during deploys |
 
 ## 6. API
 
@@ -324,8 +325,17 @@ connection from beginning to end. For a plain one it holds none while the handle
   claim held up by a lock would go through later and take jobs for nobody. If it only asked for the cancellation, one
   lost answer could block the poller for good. With the default lease of 30 s, a heartbeat still gets through in time
   after a connection that died. A handler's own SQL has no limit.
-- **Shutdown (SIGTERM):** stop polling, give handlers 20 s, interrupt the rest. A handler that stopped has its job
-  released with its attempt given back. One that didn't keeps its lease until it expires.
+- **Shutdown (SIGTERM):** stop claiming, give the running handlers 20 s (`taskrelay.worker.shutdown-grace`), counted
+  from the first moment, and interrupt the rest. A handler that ends with an exception then hasn't failed: its job goes
+  back to its old place in the queue, with its attempt. One that returns has done its work, and `PermanentFailure` still
+  means `dead`. A handler that is still running 5 s after the interrupt is left behind. Its effect may still happen, so
+  its job isn't released: it keeps its lease, which nobody renews any more, until that ends (T-F-25). A handler in the
+  middle of a long SQL statement belongs here too, because the JDBC driver doesn't react to interrupts.
+- **A shutdown is not a lost lease.** Both interrupt the handler, but at a shutdown the job is still this worker's, so
+  `isLeaseLost()` stays false, heartbeats go on until the handler has ended, and nothing is written to `last_error`. If
+  the lease was lost before, that remains the reason.
+- **Time to stop:** a worker needs 25 s at most, so whoever stops it has to wait longer. Compose has `stop_grace_period:
+  30s`; with Docker's default of 10 s it would be killed halfway (T-F-40).
 - **`max_runtime`** is set where a handler is registered, per job type. The schema has no column for it, and it
   describes the code, not the job.
 - **Reaper:** one thread, every 5 s, up to 500 jobs per pass, and at once again after a full pass. A worker brings its
@@ -352,12 +362,14 @@ Three consequences for producers:
 
 **The SQL lives in one file**, `statements.sql` in the core, each statement under a name and with named parameters.
 `SqlFile` reads it, `Query` runs one of them. The file is based on the plan's checked statements. Besides `finished_at`
-(rule 7) it changes eight things: a claim reads the lease length from the queue's row instead of being told; `enqueue`
+(rule 7) it changes nine things: a claim reads the lease length from the queue's row instead of being told; `enqueue`
 takes the caller's `max_attempts`; a delay is added to the database's clock instead of the caller's; `claim_keyed`
 respects a paused queue (the plan's version kept handing out keyed jobs); `metrics_depth` counts each status from its
 own partial index (the plan's version read every finished job, 86 ms for a million of them in the build sandbox); two
 nodes can purge at once without waiting for each other; `heartbeat` fails at once on a locked row instead of waiting;
-and the claims, the heartbeat and the reaper lock rows with `FOR NO KEY UPDATE` instead of `FOR UPDATE` (T-F-39).
+the claims, the heartbeat and the reaper lock rows with `FOR NO KEY UPDATE` instead of `FOR UPDATE` (T-F-39); and a job
+that is released at once keeps its `run_at`, and with it its place in the queue. The plan set it to now, so every deploy
+would have sent the jobs it interrupted, which are the long ones, to the end of the line.
 
 **Keyed claims.** `claim_keyed` takes one job whose key has nothing running. Two workers can still pick two jobs of one
 key at the same moment; the unique index refuses the second with SQLSTATE `23505`, and that worker tries again, three

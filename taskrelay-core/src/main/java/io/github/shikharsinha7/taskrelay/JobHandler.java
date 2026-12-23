@@ -7,6 +7,10 @@ package io.github.shikharsinha7.taskrelay;
  *
  * <p>One instance serves all threads. Returning means success. Anything thrown means failure: the job is tried again later,
  * unless it is a {@link PermanentFailure} or was the last attempt.
+ *
+ * <p>The thread may be interrupted: when the worker has lost the job, and when the worker is closing and the handler has taken
+ * too long. Let the {@link InterruptedException} out in both cases. A handler that catches it and returns says that its work
+ * is done, and the job won't run again.
  */
 @FunctionalInterface
 public interface JobHandler {

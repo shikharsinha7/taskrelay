@@ -26,6 +26,8 @@ import org.slf4j.LoggerFactory;
  *         .start();
  * }</pre>
  *
+ * <p>and calls {@link #close()} before it ends, from a shutdown hook for example.
+ *
  * <p>The data source should be a pool with at least {@code slots + 4} connections: one for each slot, the poller, the
  * heartbeater, the reaper and, later, the cron scheduler. With fewer, handlers can hold all of them while a heartbeat waits,
  * and healthy jobs lose their leases.
@@ -35,16 +37,21 @@ public final class Worker implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(Worker.class);
 
     private final String id;
+    private final Duration shutdownGrace;
+    private final Duration timeToStop;
     private final SlotPool slots;
     private final Heartbeater heartbeater;
+    private final JobRunner runner;
     private final Reaper reaper;
     private final Loop poller;
 
     private Worker(Builder builder) {
         this.id = builder.id;
+        this.shutdownGrace = builder.shutdownGrace;
+        this.timeToStop = builder.timeToStop;
         this.slots = new SlotPool(builder.slots);
         this.heartbeater = new Heartbeater(builder.database, System::nanoTime);
-        JobRunner runner = new JobRunner(builder.database, heartbeater, builder.plain, builder.transactional);
+        this.runner = new JobRunner(builder.database, heartbeater, builder.plain, builder.transactional);
         Poller polling = new Poller(new Claimer(builder.database, id, builder.queues), slots, runner::run);
         heartbeater.start();
         this.reaper = Reaper.start(builder.database, builder.reaperInterval);
@@ -61,13 +68,27 @@ public final class Worker implements AutoCloseable {
         return id;
     }
 
-    /** Claims nothing more, and waits until the running jobs have ended. */
+    /**
+     * Claims nothing more and gives the running handlers time to finish, 20 s if nothing else was set. Then it interrupts them.
+     * A handler that stops has its job put back into the queue at once, and the attempt doesn't count. One that ignores the
+     * interrupt for five seconds is left behind: its work may still happen, so its job stays running until its lease ends.
+     *
+     * <p>Whoever stops the process has to allow for both, or the jobs wait for their leases as after a crash.
+     */
     @Override
     public void close() {
+        long start = System.nanoTime();
+        log.info("worker {} is closing; its running jobs have {} s", id, shutdownGrace.toSeconds());
         poller.close();
-        slots.close();
-        heartbeater.close(); // not earlier: the jobs that were still running needed it
         reaper.close();
+        if (!slots.awaitIdle(shutdownGrace.minusNanos(System.nanoTime() - start))) {
+            runner.stopHandlers();
+            if (!slots.awaitIdle(timeToStop)) {
+                log.warn("worker {}: not every handler stops when it's interrupted; those jobs wait for their leases to end", id);
+            }
+        }
+        slots.close();
+        heartbeater.close(); // last: the jobs that were still running needed it
         log.info("worker {} stopped", id);
     }
 
@@ -80,6 +101,8 @@ public final class Worker implements AutoCloseable {
         private List<String> queues = List.of("default");
         private int slots = 5;
         private Duration reaperInterval = Reaper.DEFAULT_INTERVAL;
+        private Duration shutdownGrace = Duration.ofSeconds(20);
+        private Duration timeToStop = Duration.ofSeconds(5);
 
         /** For tests that need a database access of their own. */
         Builder(QueueDatabase database) {
@@ -105,6 +128,18 @@ public final class Worker implements AutoCloseable {
         /** How often it looks for jobs, of any queue, whose worker went silent. */
         public Builder reapEvery(Duration interval) {
             this.reaperInterval = interval;
+            return this;
+        }
+
+        /** How long {@link Worker#close()} lets handlers go on before it interrupts them. */
+        public Builder shutdownGrace(Duration grace) {
+            this.shutdownGrace = grace;
+            return this;
+        }
+
+        /** For tests: how long a handler has to react to the interrupt. */
+        Builder timeToStop(Duration time) {
+            this.timeToStop = time;
             return this;
         }
 

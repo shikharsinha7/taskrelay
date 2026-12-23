@@ -52,6 +52,20 @@ class QueueConfigurationTest {
         }
     }
 
+    /** The connection pool has to be open until the job has been given back. The demo job takes five seconds. */
+    @Test
+    void whenTheAppIsStoppedAnUnfinishedJobGoesBackToTheQueue() throws Exception {
+        ConfigurableApplicationContext app = start("--taskrelay.worker.enabled=true", "--taskrelay.worker.shutdown-grace=100ms");
+        long id = new JobClient(database.dataSource()).enqueue(JobSpec.of("effect_slow").build()).jobId();
+        await().untilAsserted(() -> assertThat(status(id)).isEqualTo("running"));
+
+        app.close();
+
+        assertThat(status(id)).isEqualTo("queued");
+        assertThat(jdbc.sql("SELECT attempts FROM jobs WHERE id = ?").param(id).query(Integer.class).single()).isZero();
+        assertThat(jdbc.sql("SELECT count(*) FROM effects").query(Long.class).single()).isZero();
+    }
+
     @Test
     void aWorkerWithTooFewConnectionsDoesNotStart() {
         assertThatExceptionOfType(Exception.class)

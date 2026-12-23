@@ -22,6 +22,9 @@ taskrelay:
     enabled: false      # true: this process runs jobs. In Compose: TASKRELAY_WORKER_ENABLED
     queues: default
     slots: 5            # the pool above needs four connections more than this; a worker with too few doesn't start
+    # When the process is asked to stop, running jobs have this long to finish. Then they are interrupted, and have 5 s to
+    # stop. Whoever stops the process has to wait longer than both: stop_grace_period in docker-compose.yml.
+    shutdown-grace: 20s
 
 management:
   endpoints:

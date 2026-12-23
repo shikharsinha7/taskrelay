@@ -201,6 +201,11 @@ public final class TestQueue implements AutoCloseable {
         return execute(connection, sql, values);
     }
 
+    /** Takes this long whatever happens. Unlike Thread.sleep() it doesn't end when the thread is interrupted. */
+    public void sleep(int seconds) throws SQLException {
+        execute("SELECT pg_sleep(?)", seconds);
+    }
+
     /** Waits until the server says this connection is waiting for a lock. */
     public void waitUntilBlocked(Connection connection) throws Exception {
         int pid = connection.unwrap(PGConnection.class).getBackendPID();

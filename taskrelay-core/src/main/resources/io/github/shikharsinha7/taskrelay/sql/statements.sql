@@ -148,11 +148,11 @@ WHERE job_id = :id AND lease_token = :lease_token AND outcome = 'lease_expired';
 
 -- name: release_lease
 -- Hand an unfinished job back WITHOUT using up an attempt. The attempt row goes too, so numbers stay 1, 2, 3, ...
--- At shutdown :delay_seconds is 0. For a job type this worker doesn't know it is 30, so that the same worker doesn't
--- claim the job again at once, over and over.
+-- At shutdown :delay_seconds is 0, and the job keeps its old run_at and with it its place in the queue. For a job type this
+-- worker doesn't know it is 30, so that the same worker doesn't claim the job again at once, over and over.
 WITH released AS (
   UPDATE jobs SET status = 'queued', attempts = attempts - 1,
-         run_at = now() + make_interval(secs => :delay_seconds),
+         run_at = CASE WHEN :delay_seconds > 0 THEN now() + make_interval(secs => :delay_seconds) ELSE run_at END,
          lease_token = NULL, lease_until = NULL, worker_id = NULL, updated_at = now()
   WHERE id = :id AND lease_token = :lease_token AND status = 'running'
   RETURNING id

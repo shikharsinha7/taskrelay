@@ -11,7 +11,8 @@ import java.sql.Connection;
  * PostgreSQL from cleaning up old row versions in the whole database.
  *
  * <p>One instance serves all threads. Returning means success. Anything thrown means failure: the work is rolled back, and
- * the job is tried again later, unless it is a {@link PermanentFailure} or was the last attempt.
+ * the job is tried again later, unless it is a {@link PermanentFailure} or was the last attempt. For interrupts the same holds
+ * as in {@link JobHandler}: let them out.
  */
 @FunctionalInterface
 public interface TransactionalJobHandler {

@@ -15,7 +15,8 @@ import org.springframework.context.annotation.Configuration;
 
 /**
  * The role of this process. With {@code taskrelay.worker.enabled} it runs jobs, otherwise it only answers HTTP. Both take
- * back the jobs of workers that went silent. Spring closes a worker when the process is asked to stop.
+ * back the jobs of workers that went silent. When the process is asked to stop (SIGTERM), Spring closes the worker, and that
+ * happens before it closes the connection pool, which the worker needs to give unfinished jobs back.
  */
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(QueueProperties.class)
@@ -38,6 +39,7 @@ class QueueConfiguration {
                 .queues(settings.queues().toArray(String[]::new))
                 .slots(settings.slots())
                 .reapEvery(properties.reapEvery())
+                .shutdownGrace(settings.shutdownGrace())
                 .transactionalHandler(EffectHandler.TYPE, new EffectHandler())
                 .handler(PlainEffectHandler.TYPE, new PlainEffectHandler(pool))
                 .handler(IdempotentEffectHandler.TYPE, new IdempotentEffectHandler(pool))

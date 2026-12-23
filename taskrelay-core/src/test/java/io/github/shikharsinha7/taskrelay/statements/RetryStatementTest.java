@@ -121,6 +121,17 @@ class RetryStatementTest {
         assertThat(queue.attempts(id)).extracting(attempt -> attempt.text("outcome")).containsExactly("failed");
     }
 
+    /** Otherwise every deploy would send the long jobs, which are the ones it interrupts, to the end of the line. */
+    @Test
+    void aJobReleasedAtOnceKeepsItsPlaceInTheQueue() throws SQLException {
+        long first = queue.enqueue();
+        long second = queue.enqueue();
+
+        release(queue.claimOne("w"), 0);
+
+        assertThat(queue.claim("w", 2)).extracting(Claim::id).containsExactly(first, second);
+    }
+
     @Test
     void aReleaseWithADelayKeepsTheSameWorkerFromClaimingItAtOnce() throws SQLException {
         long id = queue.enqueue();

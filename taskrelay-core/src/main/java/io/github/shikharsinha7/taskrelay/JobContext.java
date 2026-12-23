@@ -19,6 +19,9 @@ public interface JobContext {
     /**
      * True once this worker can no longer be sure that the job is its own. Its thread is interrupted at the same moment.
      * A handler that never blocks doesn't notice an interrupt, so it should ask here now and then.
+     *
+     * <p>A handler is also interrupted when its worker is closing and it has taken too long. Then the job is still its own, and
+     * this stays false. {@code Thread.currentThread().isInterrupted()} is true in both cases.
      */
     boolean isLeaseLost();
 
