@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.shikharsinha7.taskrelay.JobHandler;
+import io.github.shikharsinha7.taskrelay.PermanentFailure;
 import io.github.shikharsinha7.taskrelay.TransactionalJobHandler;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.sql.Statements;
@@ -22,6 +23,10 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.sql.DataSource;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
@@ -117,7 +122,8 @@ class JobRunnerTest {
         });
 
         assertThat(effects(id)).isZero();
-        assertThat(queue.status(id)).isNotEqualTo("succeeded");
+        assertThat(queue.status(id)).isEqualTo("queued");
+        assertThat(outcomes(id)).containsExactly("failed");
     }
 
     /** The handler caught the exception, but PostgreSQL has given the transaction up. It can't be completed any more. */
@@ -131,7 +137,73 @@ class JobRunnerTest {
         });
 
         assertThat(effects(id)).isZero();
-        assertThat(queue.status(id)).isNotEqualTo("succeeded");
+        assertThat(queue.status(id)).isEqualTo("queued");
+        assertThat(outcomes(id)).containsExactly("failed");
+    }
+
+    /** 1 to 2 s after the first failure, 2 to 4 s after the second, and nothing after the third, which was the last. */
+    @Test
+    void aJobThatKeepsFailingIsTriedAgainLaterAndLaterAndThenItIsDead() throws SQLException {
+        long id = queue.enqueue(Map.of("max_attempts", 3));
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            String message = "planted, number " + attempt;
+            runPlain(pool, job -> {
+                throw new IllegalStateException(message);
+            });
+
+            Row job = queue.job(id);
+            assertThat(job.text("last_error")).isEqualTo("java.lang.IllegalStateException: " + message);
+            if (attempt < 3) {
+                assertThat(job.text("status")).isEqualTo("queued");
+                Duration wait = Duration.between(job.time("updated_at"), job.time("run_at"));
+                assertThat(wait).isBetween(Duration.ofSeconds(1L << (attempt - 1)), Duration.ofSeconds(1L << attempt));
+                assertThat(queue.claim("worker-1", 1)).as("not before its time").isEmpty();
+                queue.makeReady(id);
+            }
+        }
+
+        assertThat(queue.status(id)).isEqualTo("dead");
+        assertThat(outcomes(id)).containsExactly("failed", "failed", "failed");
+        assertThat(queue.attempts(id)).extracting(attempt -> attempt.text("error"))
+                .containsExactly("java.lang.IllegalStateException: planted, number 1",
+                        "java.lang.IllegalStateException: planted, number 2",
+                        "java.lang.IllegalStateException: planted, number 3");
+    }
+
+    @Test
+    void aFailureTheHandlerCallsPermanentIsNotTriedAgain() throws SQLException {
+        long id = queue.enqueue();
+
+        runTransactional(pool, (job, transaction) -> {
+            insertEffect(transaction, id);
+            throw new PermanentFailure("there is no customer 7");
+        });
+
+        assertThat(queue.status(id)).isEqualTo("dead");
+        assertThat(queue.job(id).text("last_error")).endsWith("PermanentFailure: there is no customer 7");
+        assertThat(outcomes(id)).containsExactly("failed");
+        assertThat(effects(id)).isZero();
+    }
+
+    /** An Error too, and a message PostgreSQL can't store as it is. A failure must never fail to be written down. */
+    @Test
+    void whateverAHandlerThrowsIsWrittenDown() throws SQLException {
+        for (Throwable thrown : List.of(new StackOverflowError("planted"), new Exception("a NUL: \0, and it goes on"),
+                new Exception("x".repeat(100_000)), new Exception("half a character: \ud83d"), new Exception())) {
+            long id = queue.enqueue();
+
+            runPlain(pool, job -> {
+                switch (thrown) {
+                    case Error error -> throw error;
+                    case Exception exception -> throw exception;
+                    default -> throw new AssertionError(thrown);
+                }
+            });
+
+            assertThat(queue.status(id)).isEqualTo("queued");
+            assertThat(queue.job(id).text("last_error")).startsWith(thrown.getClass().getName()).hasSizeLessThanOrEqualTo(500);
+            assertThat(outcomes(id)).containsExactly("failed");
+        }
     }
 
     // ---- when the job isn't ours any more
@@ -171,6 +243,37 @@ class JobRunnerTest {
         assertThat(outcomes(id)).containsExactly("fenced", null);
     }
 
+    /** A zombie that fails must not send the job back to the queue or bury it while the other worker is busy with it. */
+    @Test
+    void aFailureThatComesTooLateChangesNothing() throws SQLException {
+        long id = queue.enqueue();
+        Row[] theirs = new Row[1];
+
+        runPlain(pool, job -> {
+            theirs[0] = somebodyElseTakes(id);
+            throw new PermanentFailure("planted");
+        });
+
+        assertThat(queue.job(id)).isEqualTo(theirs[0]);
+        assertThat(outcomes(id)).containsExactly("fenced", null);
+    }
+
+    /** No heartbeat got through for a whole lease, so the handler was stopped, but the job is still ours. It's retried. */
+    @Test
+    void aJobTheWorkerGaveUpByItselfIsTriedAgainAndSaysWhy() throws SQLException {
+        long id = queue.enqueue();
+
+        runPlain(pool, job -> {
+            skipped.addAndGet(Duration.ofSeconds(30).toNanos());
+            heartbeater.watch();
+            Thread.sleep(10_000);
+        });
+
+        assertThat(queue.status(id)).isEqualTo("queued");
+        assertThat(queue.job(id).text("last_error"))
+                .startsWith("no heartbeat got through for 30 s; the handler ended with java.lang.InterruptedException");
+    }
+
     /** Late, but nobody has taken the job yet. The work is done, so it counts: the token decides, not the clock. */
     @Test
     void aLateResultCountsAsLongAsNobodyHasTakenTheJob() throws SQLException {
@@ -194,15 +297,54 @@ class JobRunnerTest {
     @Test
     void ifTheAnswerToTheCommitIsLostTheJobStaysDone() throws SQLException {
         long id = queue.enqueue();
-        DataSource losesTheAnswer = connections(real -> Hooks.afterCommit(real, () -> {
-            throw new SQLException("planted: connection reset", "08006");
+        AtomicInteger commits = new AtomicInteger();
+        DataSource losesTheFirstAnswer = connections(real -> Hooks.afterCommit(real, () -> {
+            if (commits.incrementAndGet() == 1) {
+                throw new SQLException("planted: connection reset", "08006");
+            }
+            return null;
         }));
 
-        runTransactional(losesTheAnswer, (job, transaction) -> insertEffect(transaction, id));
+        runTransactional(losesTheFirstAnswer, (job, transaction) -> insertEffect(transaction, id));
 
+        assertThat(commits).as("the completion, and the attempt to write down a failure").hasValue(2);
         assertThat(queue.status(id)).isEqualTo("succeeded");
         assertThat(effects(id)).isEqualTo(1);
         assertThat(outcomes(id)).containsExactly("succeeded");
+    }
+
+    /** The other possibility, and to the worker it looks the same: the connection broke before the commit arrived. */
+    @Test
+    void ifTheCommitNeverArrivesTheJobIsTriedAgain() throws SQLException {
+        long id = queue.enqueue();
+        AtomicBoolean broken = new AtomicBoolean();
+        DataSource breaksOnce = connections(real -> Hooks.before("complete_attempt", real, () -> {
+            if (broken.compareAndSet(false, true)) {
+                real.abort(Runnable::run); // the statement after this one, and the commit, find no connection
+            }
+            return null;
+        }));
+
+        runTransactional(breaksOnce, (job, transaction) -> insertEffect(transaction, id));
+
+        assertThat(queue.status(id)).isEqualTo("queued");
+        assertThat(effects(id)).isZero();
+        assertThat(outcomes(id)).containsExactly("failed");
+    }
+
+    /** The database is gone when the failure is to be written down. The job waits for its lease to end, and nothing escapes. */
+    @Test
+    void ifEvenTheFailureCannotBeWrittenDownTheLeaseTakesCareOfTheJob() throws SQLException {
+        long id = queue.enqueue();
+        ClaimedJob claim = claim();
+        DataSource gone = connections(real -> {
+            throw new SQLException("planted: the database is not there");
+        });
+
+        runner(new QueueDatabase(gone), Map.of("test", job -> { }), Map.of()).run(claim);
+
+        assertThat(queue.status(id)).isEqualTo("running");
+        assertThat(outcomes(id)).containsOnlyNulls();
     }
 
     /** The queue's own statements have a limit, also inside the handler's transaction. The handler's SQL has none. */
@@ -268,14 +410,28 @@ class JobRunnerTest {
         }
     }
 
-    /** The heartbeater gave the job up at the last moment, or the handler left the flag set. The pool would refuse. */
+    /**
+     * The heartbeater gave the job up at the last moment, or the handler caught an InterruptedException and set the flag
+     * again, as good handlers do. A pool with no connection to spare makes the thread wait, and an interrupted thread doesn't
+     * wait: it gets an error. So here the only connection is taken until a moment after the handler has ended.
+     */
     @Test
-    void aLeftoverInterruptDoesNotGetInTheWayOfTheCompletion() throws SQLException {
-        long id = queue.enqueue();
+    void aLeftoverInterruptDoesNotGetInTheWayOfTheRecord() throws SQLException {
+        long good = queue.enqueue();
+        runPlain(pool, job -> {
+            takeTheConnectionForAMoment();
+            Thread.currentThread().interrupt();
+        });
+        assertThat(queue.status(good)).isEqualTo("succeeded");
+        assertThat(Thread.currentThread().isInterrupted()).isFalse();
 
-        runPlain(pool, job -> Thread.currentThread().interrupt());
-
-        assertThat(queue.status(id)).isEqualTo("succeeded");
+        long bad = queue.enqueue();
+        runPlain(pool, job -> {
+            takeTheConnectionForAMoment();
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("planted");
+        });
+        assertThat(queue.status(bad)).isEqualTo("queued");
         assertThat(Thread.currentThread().isInterrupted()).isFalse();
     }
 
@@ -352,6 +508,12 @@ class JobRunnerTest {
         return queue.job(id).time("lease_until").isAfter(before);
     }
 
+    private static void takeTheConnectionForAMoment() throws SQLException {
+        Connection taken = pool.getConnection();
+        // evicting closes it and lets the pool open another; like close(), but without the checked exception
+        CompletableFuture.delayedExecutor(200, TimeUnit.MILLISECONDS).execute(() -> pool.evictConnection(taken));
+    }
+
     private static void insertEffect(Connection transaction, long id) throws SQLException {
         TestQueue.execute(transaction, "INSERT INTO effects VALUES (?)", id);
     }
@@ -375,6 +537,6 @@ class JobRunnerTest {
     }
 
     private interface Change {
-        Connection apply(Connection real);
+        Connection apply(Connection real) throws SQLException;
     }
 }

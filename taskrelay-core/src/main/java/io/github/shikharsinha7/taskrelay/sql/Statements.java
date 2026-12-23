@@ -122,6 +122,16 @@ public final class Statements {
         return owned("complete", connection, job).first(row -> true).isPresent();
     }
 
+    /**
+     * Ends this attempt as failed. The job goes back to the queue with a backoff, or is dead if this was its last attempt or
+     * {@code forceDead} is set. Returns its new status, or empty if it isn't this worker's any more.
+     */
+    public Optional<String> fail(Connection connection, ClaimedJob job, String error, boolean forceDead)
+            throws SQLException {
+        return owned("fail", connection, job).set("error", error).set("force_dead", forceDead)
+                .first(row -> row.getString("status"));
+    }
+
     /** Closes this worker's attempt. Belongs in the transaction of the statement that ended the job. */
     public void completeAttempt(Connection connection, ClaimedJob job, String outcome, String error) throws SQLException {
         owned("complete_attempt", connection, job).set("outcome", outcome).set("error", error).update();

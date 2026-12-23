@@ -78,8 +78,31 @@ class WorkerTest {
         }
 
         assertThat(plain).hasValue(20);
-        assertThat(queue.row("SELECT count(*) AS n, count(DISTINCT job_id) AS different FROM effects"))
+        assertThat(queue.row("SELECT count(*) AS n, count(DISTINCT job_id) AS different FROM effects "
+                + "WHERE job_id IN (SELECT id FROM jobs WHERE queue = ?)", queue.name()))
                 .returns(20L, row -> row.number("n")).returns(20L, row -> row.number("different"));
+    }
+
+    /** The backoff is skipped here by setting run_at. */
+    @Test
+    void aJobThatFailsTwiceSucceedsAtTheThirdAttempt() throws SQLException {
+        long id = queue.enqueue();
+
+        try (Worker _ = builder().transactionalHandler("test", (job, transaction) -> {
+            TestQueue.execute(transaction, "INSERT INTO effects VALUES (?)", job.jobId());
+            if (job.attempt() < 3) {
+                throw new IllegalStateException("planted, attempt " + job.attempt());
+            }
+        }).start()) {
+            await().untilAsserted(() -> {
+                queue.execute("UPDATE jobs SET run_at = now() WHERE id = ? AND status = 'queued'", id);
+                assertThat(queue.status(id)).isEqualTo("succeeded");
+            });
+        }
+
+        assertThat(queue.attempts(id)).extracting(attempt -> attempt.text("outcome"))
+                .containsExactly("failed", "failed", "succeeded");
+        assertThat(queue.row("SELECT count(*) AS n FROM effects WHERE job_id = ?", id).number("n")).isEqualTo(1);
     }
 
     /**

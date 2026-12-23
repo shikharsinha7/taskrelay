@@ -293,6 +293,10 @@ beginning to end. For a plain one it holds none while the handler runs.
 
 **The worker process**
 
+- **Failures:** the error goes into `last_error` and the attempt, cut to 500 characters; the stack trace goes to the log.
+  If the commit of a completion fails, nobody can tell whether it arrived. The runner then records a failure as usual. If
+  the job was completed, that statement matches nothing, because a completed job has no token; if it wasn't, the job is
+  retried. If the database can't be reached for that either, the job waits until its lease ends.
 - **Loops:** the poller and everything else that repeats is a `Loop`: one step, run over and over on a thread of its own.
   Nothing a step throws ends it. A poller that died of one bad moment would leave a process that looks healthy and does
   nothing.

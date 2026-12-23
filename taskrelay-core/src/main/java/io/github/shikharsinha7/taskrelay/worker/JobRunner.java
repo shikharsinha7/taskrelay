@@ -1,6 +1,7 @@
 package io.github.shikharsinha7.taskrelay.worker;
 
 import io.github.shikharsinha7.taskrelay.JobHandler;
+import io.github.shikharsinha7.taskrelay.PermanentFailure;
 import io.github.shikharsinha7.taskrelay.TransactionalJobHandler;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.sql.Statements;
@@ -8,6 +9,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -54,11 +56,12 @@ final class JobRunner {
             if (completed) {
                 log.debug("{} succeeded", job);
             } else {
-                discarded(job);
+                log.warn("{} was not this worker's any more when it was done; its result is thrown away", job);
+                noteThatWeCameBack(job);
             }
         } catch (Throwable e) { // whatever a handler throws, an Error too, is a failure of its job and not of this worker
             handlerEnded(job);
-            log.warn("{} failed", job, e);
+            failed(job, e);
         }
     }
 
@@ -98,8 +101,8 @@ final class JobRunner {
 
     /**
      * From here on nobody interrupts this thread, and no heartbeat goes out for the job. Both have to be over before the
-     * job is completed. A leftover interrupt would make the pool refuse the connection, and a heartbeat that finds the job
-     * completed would report it as lost.
+     * job is completed. With a leftover interrupt the thread gets an error if it has to wait for a connection, and a heartbeat
+     * that finds the job completed would report it as lost.
      */
     private void handlerEnded(RunningJob job) {
         heartbeater.remove(job);
@@ -115,9 +118,46 @@ final class JobRunner {
         return true;
     }
 
+    /**
+     * The backoff is a time in the database, "not before", and not a wait in this worker.
+     *
+     * <p>The failure may also be that of the commit. Then it's open whether the job was completed. This write settles it: a
+     * completed job isn't running any more and has no token, so nothing matches, and a job that was not completed is retried.
+     */
+    private void failed(RunningJob job, Throwable reason) {
+        String error = describe(job, reason);
+        Optional<String> status;
+        try {
+            status = database.inTransaction((sql, connection) -> {
+                Optional<String> newStatus = sql.fail(connection, job.claim(), error, reason instanceof PermanentFailure);
+                if (newStatus.isPresent()) {
+                    sql.completeAttempt(connection, job.claim(), "failed", error);
+                }
+                return newStatus;
+            });
+        } catch (SQLException e) {
+            reason.addSuppressed(e);
+            log.warn("{} failed, and so did writing that down; it stays here until its lease ends", job, reason);
+            return;
+        }
+        if (status.isEmpty()) {
+            log.warn("{} failed, but it was not this worker's any more, or it had been completed already", job, reason);
+            noteThatWeCameBack(job);
+        } else if (status.get().equals("dead")) {
+            log.error("{} failed and is dead", job, reason);
+        } else {
+            log.warn("{} failed and will be tried again", job, reason);
+        }
+    }
+
+    /** For {@code last_error} and the history; the log has the stack trace. PostgreSQL can't store the character NUL. */
+    private static String describe(RunningJob job, Throwable reason) {
+        String error = job.isLeaseLost() ? job.lostBecause() + "; the handler ended with " + reason : reason.toString();
+        return error.replace('\0', '?');
+    }
+
     /** The reaper has closed the attempt as if this worker had died. It hasn't, it was only slow, and the history says so. */
-    private void discarded(RunningJob job) {
-        log.warn("{} was not this worker's any more when it was done; its result is thrown away", job);
+    private void noteThatWeCameBack(RunningJob job) {
         try {
             database.run((sql, connection) -> sql.markFenced(connection, job.claim(), "came back after losing its lease"));
         } catch (SQLException e) {

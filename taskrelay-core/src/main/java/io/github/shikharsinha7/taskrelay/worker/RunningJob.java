@@ -75,6 +75,11 @@ final class RunningJob implements JobContext {
         return lostBecause != null;
     }
 
+    /** Null as long as the lease isn't lost. */
+    synchronized String lostBecause() {
+        return lostBecause;
+    }
+
     @Override
     public long jobId() {
         return claim.id();

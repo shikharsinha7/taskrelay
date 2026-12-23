@@ -7,11 +7,11 @@ effect applied exactly once.
 [![ci](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml/badge.svg)](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml)
 
 **Status: under construction.** The first paragraph is the goal, not yet a result: today the database schema and the SQL
-of the queue are there, Java code can enqueue jobs, and an embedded worker claims and runs them. A job that fails or
-loses its worker isn't retried yet. The queue is added one step at a time; [docs/STATUS.md](docs/STATUS.md) says where it is, and
-[docs/design.md](docs/design.md) is the design it follows. [docs/invariants.md](docs/invariants.md) lists what it
-guarantees, with the test behind each guarantee, and [docs/failure-modes.md](docs/failure-modes.md) what can go wrong
-and what happens then.
+of the queue are there, Java code can enqueue jobs, and an embedded worker claims and runs them. A failed job is retried
+with a growing delay, or ends dead. A job that loses its worker isn't picked up again yet. The queue is added one step
+at a time; [docs/STATUS.md](docs/STATUS.md) says where it is, and [docs/design.md](docs/design.md) is the design it
+follows. [docs/invariants.md](docs/invariants.md) lists what it guarantees, with the test behind each guarantee, and
+[docs/failure-modes.md](docs/failure-modes.md) what can go wrong and what happens then.
 
 ## Run it
 

@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W2.3 (running handlers)   Last updated: 2026-12-22
+Project: TaskRelay   Step: W2.4 (retries)   Last updated: 2026-12-22
 
 ## Checkpoint gates
 
@@ -30,8 +30,8 @@ Project: TaskRelay   Step: W2.3 (running handlers)   Last updated: 2026-12-22
 | W2.1 | `feat(worker): slot pool and poller that claims only for free slots` | done |
 | W2.2 | `feat(worker): heartbeat with lease-loss interruption and self-fencing` | done |
 | W2.3 | `feat(worker): fenced completion for plain and transactional handlers` | done |
-| W2.4 | `feat(retry): equal-jitter backoff, dead state and permanent failures` | next |
-| W2.5 | `feat(reaper): requeue expired leases and count the crashed attempt` | |
+| W2.4 | `feat(retry): equal-jitter backoff, dead state and permanent failures` | done |
+| W2.5 | `feat(reaper): requeue expired leases and count the crashed attempt` | next |
 | W3 | zombie, graceful shutdown, dead-letter replay, invariant queries | |
 | W4 | chaos, mutants, API, the Compose `SIGKILL` run; tag `v0.1-core` | |
 | W5 | priorities, pause, cancel, serialization keys | |
@@ -82,13 +82,14 @@ Project: TaskRelay   Step: W2.3 (running handlers)   Last updated: 2026-12-22
 | 2026-12-22 | Build sandbox | W2.3: a completion in a REPEATABLE READ transaction that began before the job's last heartbeat | `40001 could not serialize access due to concurrent update`, so such a job could never be completed. A handler's transaction refuses to leave READ COMMITTED |
 | 2026-12-22 | Build sandbox | W2.3: `./mvnw verify` in a clean folder with an empty Maven cache | 247 tests green (240 in the core, 7 in the app) |
 | 2026-12-22 | Build sandbox | W2.3: 33 mutants (the completion and its order, the zombie, the heartbeat list, the transaction guard, starting and closing the worker) | 33 of 33 caught. Two survived at first: nothing checked that a plain job and its attempt end in one transaction, or that heartbeats go on while a closing worker waits for its last job |
+| 2026-12-22 | Build sandbox | W2.4: `./mvnw verify` in a clean folder with an empty Maven cache | 255 tests green (248 in the core, 7 in the app) |
+| 2026-12-22 | Build sandbox | W2.4: 17 mutants (the retry statement, the attempt's record, permanent failures, a zombie that fails, errors PostgreSQL can't store) | 17 of 17 caught. One survived at first: a handler that catches an `InterruptedException`, sets the flag again and throws and finds the pool empty would keep its failure from being written down if the flag weren't cleared first. The code was right, but no test said so |
 
 ## This step
 
-Done:      `JobHandler` and `TransactionalJobHandler`; `JobRunner`, which runs them and completes the job with its token;
-           `Worker`, which puts the poller, the slots, the heartbeater and the runner together. In the app: the demo's tables
-           and its three handlers (`V2__demo.sql`, `demo/`). The app doesn't start a worker yet.
-Next:      W2.4: a job whose handler fails is retried later, or ends dead. Until then it stays `running` until its lease ends.
+Done:      `JobRunner` writes failures down: the job is retried with a backoff, or is dead after its last attempt.
+           `PermanentFailure` skips the retries. If the answer to a commit is lost, the next write settles what happened.
+Next:      W2.5, the reaper: jobs whose worker is gone go back to the queue. Then the app can start workers.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,

@@ -10,7 +10,8 @@ import java.sql.Connection;
  * <p>Do slow things first and the SQL last. The transaction starts with the first statement, and an open transaction keeps
  * PostgreSQL from cleaning up old row versions in the whole database.
  *
- * <p>One instance serves all threads. Returning means success, and anything thrown means failure and rolls back.
+ * <p>One instance serves all threads. Returning means success. Anything thrown means failure: the work is rolled back, and
+ * the job is tried again later, unless it is a {@link PermanentFailure} or was the last attempt.
  */
 @FunctionalInterface
 public interface TransactionalJobHandler {
