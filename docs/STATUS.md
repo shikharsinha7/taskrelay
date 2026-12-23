@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W2.2 (heartbeat and self-fencing)   Last updated: 2026-12-22
+Project: TaskRelay   Step: W2.3 (running handlers)   Last updated: 2026-12-22
 
 ## Checkpoint gates
 
@@ -29,8 +29,8 @@ Project: TaskRelay   Step: W2.2 (heartbeat and self-fencing)   Last updated: 202
 | W1.3 | `test(queue): exclusive claims across 16 workers, attempt rows equal jobs` | done |
 | W2.1 | `feat(worker): slot pool and poller that claims only for free slots` | done |
 | W2.2 | `feat(worker): heartbeat with lease-loss interruption and self-fencing` | done |
-| W2.3 | `feat(worker): fenced completion for plain and transactional handlers` | next |
-| W2.4 | `feat(retry): equal-jitter backoff, dead state and permanent failures` | |
+| W2.3 | `feat(worker): fenced completion for plain and transactional handlers` | done |
+| W2.4 | `feat(retry): equal-jitter backoff, dead state and permanent failures` | next |
 | W2.5 | `feat(reaper): requeue expired leases and count the crashed attempt` | |
 | W3 | zombie, graceful shutdown, dead-letter replay, invariant queries | |
 | W4 | chaos, mutants, API, the Compose `SIGKILL` run; tag `v0.1-core` | |
@@ -79,13 +79,16 @@ Project: TaskRelay   Step: W2.2 (heartbeat and self-fencing)   Last updated: 202
 | 2026-12-22 | Build sandbox | W2.2: a statement sent into a network that has gone silent, with the default limits | given up after 15.0 s, connection closed |
 | 2026-12-22 | Build sandbox | W2.2: `./mvnw verify` in a clean folder with an empty Maven cache | 224 tests green (221 in the core, 3 in the app) |
 | 2026-12-22 | Build sandbox | W2.2: 34 mutants (the heartbeat's SQL, the deadline, the interrupt, the two threads, the limits) | 33 of 34 caught. The survivor drops `status = 'running'` from the heartbeat, which changes nothing: only a running job has a token. Five more survived the first run, all because of weak tests: nobody measured whether a locked row makes the heartbeat wait, the clock's overflow was tested on one side only (twice), the two threads of the interrupt test hardly ever met, and one assertion about the claim's send time was too loose |
+| 2026-12-22 | Build sandbox | W2.3: a completion in a REPEATABLE READ transaction that began before the job's last heartbeat | `40001 could not serialize access due to concurrent update`, so such a job could never be completed. A handler's transaction refuses to leave READ COMMITTED |
+| 2026-12-22 | Build sandbox | W2.3: `./mvnw verify` in a clean folder with an empty Maven cache | 247 tests green (240 in the core, 7 in the app) |
+| 2026-12-22 | Build sandbox | W2.3: 33 mutants (the completion and its order, the zombie, the heartbeat list, the transaction guard, starting and closing the worker) | 33 of 33 caught. Two survived at first: nothing checked that a plain job and its attempt end in one transaction, or that heartbeats go on while a closing worker waits for its last job |
 
 ## This step
 
-Done:      `Heartbeater` renews the leases of the running jobs, and `RunningJob` is what a handler and the heartbeater share.
-           A lost lease interrupts the handler, and so does a database that can't be reached for a whole lease; a thread
-           of its own watches for that. `QueueDatabase` limits how long the queue's own statements may take.
-Next:      W2.3, running handlers: plain and transactional ones, and the completion that needs the token.
+Done:      `JobHandler` and `TransactionalJobHandler`; `JobRunner`, which runs them and completes the job with its token;
+           `Worker`, which puts the poller, the slots, the heartbeater and the runner together. In the app: the demo's tables
+           and its three handlers (`V2__demo.sql`, `demo/`). The app doesn't start a worker yet.
+Next:      W2.4: a job whose handler fails is retried later, or ends dead. Until then it stays `running` until its lease ends.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,

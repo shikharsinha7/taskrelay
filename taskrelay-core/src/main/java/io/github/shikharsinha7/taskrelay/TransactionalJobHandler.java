@@ -1,0 +1,23 @@
+package io.github.shikharsinha7.taskrelay;
+
+import java.sql.Connection;
+
+/**
+ * Does the work of one type of job with SQL in the queue's own database. The work and the record that it's done commit in
+ * one transaction, so for every job that succeeds the work has happened exactly once. A worker that dies, or finds that it
+ * has lost the job, leaves nothing behind. This holds for what is done through {@code transaction}, and for nothing else.
+ *
+ * <p>Do slow things first and the SQL last. The transaction starts with the first statement, and an open transaction keeps
+ * PostgreSQL from cleaning up old row versions in the whole database.
+ *
+ * <p>One instance serves all threads. Returning means success, and anything thrown means failure and rolls back.
+ */
+@FunctionalInterface
+public interface TransactionalJobHandler {
+
+    /**
+     * @param transaction the worker commits it, or rolls it back, and closes it. It refuses to let the handler do so, and it
+     *                    stays in READ COMMITTED
+     */
+    void handle(JobContext job, Connection transaction) throws Exception;
+}

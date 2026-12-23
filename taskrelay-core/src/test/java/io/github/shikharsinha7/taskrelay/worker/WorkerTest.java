@@ -1,0 +1,185 @@
+package io.github.shikharsinha7.taskrelay.worker;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
+import static org.awaitility.Awaitility.await;
+
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import io.github.shikharsinha7.taskrelay.support.TestDatabase;
+import io.github.shikharsinha7.taskrelay.support.TestQueue;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.AutoClose;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+/** The whole worker: poller, slots, heartbeater and runner together, on a real pool. */
+@Timeout(60)
+class WorkerTest {
+
+    private static final int SLOTS = 3;
+
+    private static TestDatabase database;
+
+    @AutoClose
+    private TestQueue queue;
+    private HikariDataSource pool;
+
+    @BeforeAll
+    static void migrate() throws SQLException {
+        database = TestDatabase.createMigrated();
+        try (Connection connection = database.connect()) {
+            TestQueue.execute(connection, "CREATE TABLE effects (job_id BIGINT NOT NULL)");
+        }
+    }
+
+    /** What the worker of this step needs: one connection for each slot, the poller and the heartbeater. */
+    @BeforeEach
+    void newQueue() throws SQLException {
+        queue = TestQueue.create(database);
+        HikariConfig config = new HikariConfig();
+        config.setDataSource(database.dataSource());
+        config.setMaximumPoolSize(SLOTS + 2);
+        config.setConnectionTimeout(1000);
+        pool = new HikariDataSource(config);
+    }
+
+    @AfterEach
+    void closePool() {
+        pool.close();
+    }
+
+    @Test
+    void itWorksThroughTheQueueWithBothKindsOfHandler() throws SQLException {
+        AtomicInteger plain = new AtomicInteger();
+        for (int i = 0; i < 20; i++) {
+            queue.enqueue(Map.of("type", "plain"));
+            queue.enqueue(Map.of("type", "sql"));
+        }
+
+        try (Worker worker = builder().handler("plain", job -> plain.incrementAndGet())
+                .transactionalHandler("sql", (job, transaction) ->
+                        TestQueue.execute(transaction, "INSERT INTO effects VALUES (?)", job.jobId()))
+                .start()) {
+            await().untilAsserted(() -> assertThat(jobs("succeeded")).isEqualTo(40));
+            assertThat(queue.row("SELECT count(DISTINCT a.worker_id) AS workers, min(a.worker_id) AS id FROM job_attempts a "
+                    + "JOIN jobs j ON j.id = a.job_id WHERE j.queue = ?", queue.name()))
+                    .returns(1L, row -> row.number("workers")).returns(worker.id(), row -> row.text("id"));
+        }
+
+        assertThat(plain).hasValue(20);
+        assertThat(queue.row("SELECT count(*) AS n, count(DISTINCT job_id) AS different FROM effects"))
+                .returns(20L, row -> row.number("n")).returns(20L, row -> row.number("different"));
+    }
+
+    /**
+     * Every slot is inside a transaction that holds a connection for three leases. The heartbeater needs one connection of
+     * its own to keep the leases alive, and the pool has it. The test looks for expired leases as a reaper would.
+     */
+    @Test
+    void busyHandlersDoNotStarveTheHeartbeats() throws Exception {
+        queue.setLeaseSeconds(1);
+        for (int i = 0; i < SLOTS; i++) {
+            queue.enqueue();
+        }
+        CountDownLatch started = new CountDownLatch(SLOTS);
+        AtomicBoolean interrupted = new AtomicBoolean();
+
+        try (Worker _ = builder().transactionalHandler("test", (job, transaction) -> {
+            TestQueue.execute(transaction, "INSERT INTO effects VALUES (?)", job.jobId());
+            started.countDown();
+            try {
+                Thread.sleep(3500);
+            } catch (InterruptedException e) {
+                interrupted.set(true);
+            }
+        }).start()) {
+            started.await();
+            while (jobs("running") > 0) {
+                assertThat(queue.rows("SELECT id FROM jobs WHERE status = 'running' AND lease_until < now()")).isEmpty();
+                Thread.sleep(50);
+            }
+        }
+
+        assertThat(jobs("succeeded")).isEqualTo(SLOTS);
+        assertThat(interrupted).isFalse();
+    }
+
+    @Test
+    void aHandlerWhoseJobWasTakenAwayIsInterruptedAndTheSlotGoesOnToTheNextJob() throws Exception {
+        queue.setLeaseSeconds(1);
+        long taken = queue.enqueue(Map.of("type", "slow"));
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch interrupted = new CountDownLatch(1);
+
+        try (Worker _ = builder().slots(1).handler("test", job -> { }).handler("slow", job -> {
+            started.countDown();
+            try {
+                new CountDownLatch(1).await();
+            } catch (InterruptedException e) {
+                assertThat(job.isLeaseLost()).isTrue();
+                interrupted.countDown();
+                throw e;
+            }
+        }).start()) {
+            started.await();
+            queue.execute("UPDATE jobs SET status = 'queued', run_at = now() + interval '1 hour', lease_token = NULL, "
+                    + "lease_until = NULL, worker_id = NULL WHERE id = ?", taken);
+            interrupted.await();
+
+            long next = queue.enqueue();
+            await().untilAsserted(() -> assertThat(queue.status(next)).isEqualTo("succeeded"));
+            assertThat(queue.status(taken)).isEqualTo("queued");
+        }
+    }
+
+    /** The job outlives two leases while the worker is closing, so its heartbeats have to go on until the end. */
+    @Test
+    void closingWaitsForTheRunningJobKeepsItsLeaseAndClaimsNoOther() throws Exception {
+        queue.setLeaseSeconds(1);
+        long first = queue.enqueue();
+        CountDownLatch started = new CountDownLatch(1);
+        AtomicBoolean hadItsLeaseAtTheEnd = new AtomicBoolean();
+        Worker worker = builder().slots(1).handler("test", job -> {
+            started.countDown();
+            Thread.sleep(2500);
+            hadItsLeaseAtTheEnd.set(queue.job(first).time("lease_until").isAfter(Instant.now()));
+        }).start();
+        started.await();
+        long second = queue.enqueue();
+
+        worker.close();
+
+        assertThat(hadItsLeaseAtTheEnd).isTrue();
+
+        assertThat(queue.status(first)).isEqualTo("succeeded");
+        assertThat(queue.status(second)).isEqualTo("queued");
+    }
+
+    @Test
+    void aWorkerThatCouldNotWorkIsRefused() {
+        assertThatIllegalArgumentException().isThrownBy(() ->
+                builder().handler("test", job -> { }).transactionalHandler("test", (job, transaction) -> { }));
+        assertThatIllegalStateException().isThrownBy(() -> builder().start());
+        assertThatIllegalStateException().isThrownBy(() -> builder().handler("test", job -> { }).slots(0).start());
+        assertThatIllegalStateException().isThrownBy(() -> builder().handler("test", job -> { }).queues().start());
+    }
+
+    private Worker.Builder builder() {
+        return Worker.on(pool).queues(queue.name()).slots(SLOTS);
+    }
+
+    private long jobs(String status) throws SQLException {
+        return queue.row("SELECT count(*) AS n FROM jobs WHERE queue = ? AND status = ?", queue.name(), status).number("n");
+    }
+}

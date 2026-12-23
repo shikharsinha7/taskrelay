@@ -168,6 +168,7 @@ plan; the rest came up while writing this document.
 | T-F-35 | One odd job makes a statement that handles many jobs fail | The reaper would stop for every job. The one known way to do it, a backoff that overflows after 1,024 attempts, is closed in `retry_delay()` | Expired running jobs |
 | T-F-36 | Two producers hold transactions open and enqueue the same keys in opposite orders | A deadlock. PostgreSQL ends one of them with `40P01`; its transaction rolls back, job and business data together, and the producer retries it | Errors at the producer |
 | T-F-37 | One of the queue's own statements waits too long: behind a lock on the whole table, or for an answer that got lost | After 5 s PostgreSQL is asked to cancel it; if the network is silent too, the driver gives the connection up. A handler's own SQL has no limit | Errors in the worker's log |
+| T-F-38 | A transactional handler commits by itself, or asks for a stricter isolation level | Refused. A commit of its own would survive a rejected completion; in REPEATABLE READ the completion fails once a heartbeat has changed the job's row | The job fails with `UnsupportedOperationException` |
 
 ## 6. API
 
@@ -284,6 +285,11 @@ nothing outside the database.
 | Transactional | Exactly-once effect | Its SQL and the fenced `complete` commit or roll back together |
 | Plain | At-least-once | A crash or a stall between the effect and `complete` runs it again |
 | Plain and idempotent | Effectively once | The effect can happen twice and count once: `ON CONFLICT DO NOTHING`, or a key the receiver honours |
+
+The runner spells out the transactional case in `JobRunner.runTransactional`: begin, the handler, off the heartbeat list,
+`complete`, close the attempt, commit; or roll everything back. The connection the handler gets can do everything except end
+the transaction or change its isolation level (T-F-38). For a transactional handler the runner holds one connection from
+beginning to end. For a plain one it holds none while the handler runs.
 
 **The worker process**
 

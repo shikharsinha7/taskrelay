@@ -14,7 +14,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
-/** The app starts against a real PostgreSQL 16, Flyway applies the core's migration, and health answers UP. */
+/** The app starts against a real PostgreSQL 16, Flyway applies both migrations, and health answers UP. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import(TestDatabaseConfiguration.class)
 class TaskRelayApplicationTest {
@@ -38,11 +38,12 @@ class TaskRelayApplicationTest {
     }
 
     @Test
-    void flywayAppliesTheMigrationThatComesWithTheCore() {
+    void flywayAppliesTheCoresMigrationAndThenTheDemos() {
         assertThat(flyway.info().applied())
                 .extracting(migration -> migration.getVersion().getVersion())
-                .containsExactly("1");
+                .containsExactly("1", "2");
         assertThat(jdbc.sql("SELECT count(*) FROM jobs").query(Long.class).single()).isZero();
+        assertThat(jdbc.sql("SELECT name FROM queues").query(String.class).list()).containsExactly("default");
     }
 
     @Test

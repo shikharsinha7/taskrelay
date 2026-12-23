@@ -1,0 +1,137 @@
+package io.github.shikharsinha7.taskrelay.worker;
+
+import io.github.shikharsinha7.taskrelay.JobHandler;
+import io.github.shikharsinha7.taskrelay.TransactionalJobHandler;
+import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
+import io.github.shikharsinha7.taskrelay.sql.Statements;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Runs one claimed job on a slot's thread: its handler, and then the record of how it ended.
+ *
+ * <p>The record is a statement with the job's token. If it finds nothing, the job isn't this worker's any more, and the
+ * result is thrown away. The runner never decides by the clock or by what the heartbeater said: a worker that is late, but
+ * whose job nobody has taken, still finishes it.
+ *
+ * <p>It never holds two connections at once. If it did, all the slots together could use up the pool and wait for each other.
+ */
+final class JobRunner {
+
+    private static final Logger log = LoggerFactory.getLogger(JobRunner.class);
+
+    /** Long enough for a rolling deploy to bring a worker that knows the type, or for somebody to see the log. */
+    private static final Duration UNKNOWN_TYPE_DELAY = Duration.ofSeconds(30);
+
+    private final QueueDatabase database;
+    private final Heartbeater heartbeater;
+    private final Map<String, JobHandler> plain;
+    private final Map<String, TransactionalJobHandler> transactional;
+
+    JobRunner(QueueDatabase database, Heartbeater heartbeater, Map<String, JobHandler> plain,
+            Map<String, TransactionalJobHandler> transactional) {
+        this.database = database;
+        this.heartbeater = heartbeater;
+        this.plain = Map.copyOf(plain);
+        this.transactional = Map.copyOf(transactional);
+    }
+
+    void run(ClaimedJob claim) {
+        if (!plain.containsKey(claim.type()) && !transactional.containsKey(claim.type())) {
+            giveBack(claim);
+            return;
+        }
+        RunningJob job = new RunningJob(claim);
+        heartbeater.add(job);
+        try {
+            boolean completed = plain.containsKey(claim.type())
+                    ? runPlain(plain.get(claim.type()), job)
+                    : runTransactional(transactional.get(claim.type()), job);
+            if (completed) {
+                log.debug("{} succeeded", job);
+            } else {
+                discarded(job);
+            }
+        } catch (Throwable e) { // whatever a handler throws, an Error too, is a failure of its job and not of this worker
+            handlerEnded(job);
+            log.warn("{} failed", job, e);
+        }
+    }
+
+    private boolean runPlain(JobHandler handler, RunningJob job) throws Exception {
+        handler.handle(job);
+        handlerEnded(job);
+        return database.inTransaction((sql, connection) -> complete(sql, connection, job));
+    }
+
+    /**
+     * The heart of the exactly-once effect. The handler's SQL and the completion are one transaction. If the completion
+     * finds that the job isn't ours any more, the rollback takes the handler's work back too.
+     *
+     * <p>The completion comes last. Once it has run, this transaction holds the lock on the job's row, and the reaper steps
+     * over locked rows. So nobody can take the job between the completion and the commit.
+     */
+    private boolean runTransactional(TransactionalJobHandler handler, RunningJob job) throws Exception {
+        try (Connection transaction = database.begin()) {
+            try {
+                handler.handle(job, HandlerTransaction.of(transaction));
+                handlerEnded(job);
+                return database.limited(transaction, (sql, connection) -> {
+                    boolean stillOurs = complete(sql, connection, job);
+                    if (stillOurs) {
+                        connection.commit();
+                    } else {
+                        connection.rollback();
+                    }
+                    return stillOurs;
+                });
+            } catch (Throwable e) {
+                QueueDatabase.rollback(transaction, e);
+                throw e;
+            }
+        }
+    }
+
+    /**
+     * From here on nobody interrupts this thread, and no heartbeat goes out for the job. Both have to be over before the
+     * job is completed. A leftover interrupt would make the pool refuse the connection, and a heartbeat that finds the job
+     * completed would report it as lost.
+     */
+    private void handlerEnded(RunningJob job) {
+        heartbeater.remove(job);
+        job.handlerEnded();
+    }
+
+    /** The job and its attempt, or neither. */
+    private static boolean complete(Statements sql, Connection connection, RunningJob job) throws SQLException {
+        if (!sql.complete(connection, job.claim())) {
+            return false;
+        }
+        sql.completeAttempt(connection, job.claim(), "succeeded", null);
+        return true;
+    }
+
+    /** The reaper has closed the attempt as if this worker had died. It hasn't, it was only slow, and the history says so. */
+    private void discarded(RunningJob job) {
+        log.warn("{} was not this worker's any more when it was done; its result is thrown away", job);
+        try {
+            database.run((sql, connection) -> sql.markFenced(connection, job.claim(), "came back after losing its lease"));
+        } catch (SQLException e) {
+            log.warn("could not note in the history of {} that its worker came back: {}", job, e.toString());
+        }
+    }
+
+    /** Not a failure: during a deploy an old worker can meet a job that only the new ones know. It costs no attempt. */
+    private void giveBack(ClaimedJob claim) {
+        log.warn("no handler for {}; giving it back for {} s", claim, UNKNOWN_TYPE_DELAY.toSeconds());
+        try {
+            database.run((sql, connection) -> sql.releaseLease(connection, claim, UNKNOWN_TYPE_DELAY));
+        } catch (SQLException e) {
+            log.warn("could not give {} back; it stays here until its lease ends: {}", claim, e.toString());
+        }
+    }
+}

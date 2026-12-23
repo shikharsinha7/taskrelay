@@ -41,8 +41,49 @@ public final class QueueDatabase {
         }
     }
 
-    /** Not every pool resets the network timeout, so it is put back here. The next user may be a handler. */
-    private <T> T limited(Connection connection, Work<T> work) throws SQLException {
+    /** Runs the work in one transaction and commits it. Anything thrown rolls it back. */
+    public <T> T inTransaction(Work<T> work) throws SQLException {
+        try (Connection connection = begin()) {
+            try {
+                return limited(connection, (sql, same) -> {
+                    T result = work.run(sql, same);
+                    same.commit();
+                    return result;
+                });
+            } catch (Throwable e) {
+                rollback(connection, e);
+                throw e;
+            }
+        }
+    }
+
+    /** A new transaction without limits, for a handler. The caller ends it and closes the connection. */
+    public Connection begin() throws SQLException {
+        Connection connection = dataSource.getConnection();
+        try {
+            connection.setAutoCommit(false);
+            return connection;
+        } catch (Throwable e) {
+            connection.close();
+            throw e;
+        }
+    }
+
+    /** If this fails as well, the connection is broken, and PostgreSQL rolls back when it notices. */
+    public static void rollback(Connection connection, Throwable reason) {
+        try {
+            connection.rollback();
+        } catch (SQLException e) {
+            reason.addSuppressed(e);
+        }
+    }
+
+    /**
+     * Runs the queue's statements on a connection the caller already has, within the limits.
+     *
+     * <p>Not every pool resets the network timeout, so it is put back here. The next user may be a handler.
+     */
+    public <T> T limited(Connection connection, Work<T> work) throws SQLException {
         int before = connection.getNetworkTimeout();
         connection.setNetworkTimeout(Runnable::run, patienceMillis);
         try {

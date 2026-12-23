@@ -113,11 +113,33 @@ public final class Statements {
      * 55P03 if somebody has the job's row locked: that says nothing about the lease, so try again.
      */
     public boolean heartbeat(Connection connection, ClaimedJob job) throws SQLException {
-        return query("heartbeat", connection)
-                .set("id", job.id())
-                .set("lease_token", job.leaseToken())
-                .set("lease_seconds", job.lease().toSeconds())
-                .first(row -> true)
-                .isPresent();
+        return owned("heartbeat", connection, job).set("lease_seconds", job.lease().toSeconds())
+                .first(row -> true).isPresent();
+    }
+
+    /** Ends the job as succeeded. False means it isn't this worker's any more: then nothing of its result may be kept. */
+    public boolean complete(Connection connection, ClaimedJob job) throws SQLException {
+        return owned("complete", connection, job).first(row -> true).isPresent();
+    }
+
+    /** Closes this worker's attempt. Belongs in the transaction of the statement that ended the job. */
+    public void completeAttempt(Connection connection, ClaimedJob job, String outcome, String error) throws SQLException {
+        owned("complete_attempt", connection, job).set("outcome", outcome).set("error", error).update();
+    }
+
+    /** Changes "lease_expired" to "fenced" in the history of this worker's attempt, if the reaper has closed it. */
+    public boolean markFenced(Connection connection, ClaimedJob job, String error) throws SQLException {
+        return owned("mark_fenced", connection, job).set("error", error).update() == 1;
+    }
+
+    /** Puts the job back without using up the attempt. Nobody claims it before the delay is over. False: not ours. */
+    public boolean releaseLease(Connection connection, ClaimedJob job, Duration delay) throws SQLException {
+        return owned("release_lease", connection, job).set("delay_seconds", delay.toSeconds())
+                .first(row -> true).isPresent();
+    }
+
+    /** Every statement after the claim starts like this: the job, and the token that proves whose it is. */
+    private Query owned(String statement, Connection connection, ClaimedJob job) {
+        return query(statement, connection).set("id", job.id()).set("lease_token", job.leaseToken());
     }
 }
