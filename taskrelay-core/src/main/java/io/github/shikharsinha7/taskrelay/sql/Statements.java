@@ -17,6 +17,7 @@ import java.util.UUID;
 public final class Statements {
 
     private final SqlFile sql;
+    private final Duration limit; // zero: none
 
     public Statements() {
         this(SqlFile.load("statements.sql"));
@@ -24,12 +25,26 @@ public final class Statements {
 
     /** For tests that run the queue on SQL that was broken on purpose. */
     public Statements(SqlFile sql) {
+        this(sql, Duration.ZERO);
+    }
+
+    private Statements(SqlFile sql, Duration limit) {
         this.sql = sql;
+        this.limit = limit;
+    }
+
+    /** The same statements, but PostgreSQL is asked to cancel one that takes longer than this (SQLSTATE 57014). */
+    Statements withLimit(Duration limit) {
+        return new Statements(sql, limit);
+    }
+
+    private Query query(String statement, Connection connection) {
+        return sql.get(statement).on(connection).limit(limit);
     }
 
     /** The new job's id, or empty if a job with one of its keys exists already. */
     public Optional<Long> enqueue(Connection connection, JobSpec spec) throws SQLException {
-        return sql.get("enqueue").on(connection)
+        return query("enqueue", connection)
                 .set("queue", spec.queue())
                 .set("type", spec.type())
                 .set("payload", spec.payload())
@@ -45,7 +60,7 @@ public final class Statements {
 
     /** The job this enqueue key belongs to, in any status, and whether it is the same work as the spec's. */
     public Optional<ExistingJob> findByEnqueueKey(Connection connection, JobSpec spec) throws SQLException {
-        return sql.get("find_by_enqueue_key").on(connection)
+        return query("find_by_enqueue_key", connection)
                 .set("queue", spec.queue())
                 .set("enqueue_key", spec.enqueueKey())
                 .set("type", spec.type())
@@ -55,7 +70,7 @@ public final class Statements {
 
     /** The waiting or running job that holds this dedupe key. */
     public Optional<Long> findByDedupeKey(Connection connection, JobSpec spec) throws SQLException {
-        return sql.get("find_by_dedupe_key").on(connection)
+        return query("find_by_dedupe_key", connection)
                 .set("queue", spec.queue())
                 .set("dedupe_key", spec.dedupeKey())
                 .first(row -> row.getLong("id"));
@@ -67,11 +82,12 @@ public final class Statements {
     /** Up to {@code batch} ready jobs without a serialization key, now this worker's, in the order they were due. */
     public List<ClaimedJob> claimBatch(Connection connection, String queue, String workerId, int batch)
             throws SQLException {
-        return sql.get("claim_batch").on(connection)
+        long sentAt = System.nanoTime();
+        return query("claim_batch", connection)
                 .set("queue", queue)
                 .set("worker_id", workerId)
                 .set("batch", batch)
-                .list(row -> claimedJob(queue, row));
+                .list(row -> claimedJob(queue, sentAt, row));
     }
 
     /**
@@ -79,15 +95,29 @@ public final class Statements {
      * another worker claims a job of the same key at the same moment: try again.
      */
     public Optional<ClaimedJob> claimKeyed(Connection connection, String queue, String workerId) throws SQLException {
-        return sql.get("claim_keyed").on(connection)
+        long sentAt = System.nanoTime();
+        return query("claim_keyed", connection)
                 .set("queue", queue)
                 .set("worker_id", workerId)
-                .first(row -> claimedJob(queue, row));
+                .first(row -> claimedJob(queue, sentAt, row));
     }
 
-    private static ClaimedJob claimedJob(String queue, ResultSet row) throws SQLException {
+    private static ClaimedJob claimedJob(String queue, long sentAt, ResultSet row) throws SQLException {
         return new ClaimedJob(row.getLong("id"), queue, row.getString("type"), row.getString("payload"),
                 row.getInt("attempts"), row.getInt("max_attempts"), row.getObject("lease_token", UUID.class),
-                Duration.ofSeconds(row.getLong("lease_seconds")));
+                Duration.ofSeconds(row.getLong("lease_seconds")), sentAt);
+    }
+
+    /**
+     * Extends the job's lease by its full length from now. False means it isn't ours any more. Fails at once with SQLSTATE
+     * 55P03 if somebody has the job's row locked: that says nothing about the lease, so try again.
+     */
+    public boolean heartbeat(Connection connection, ClaimedJob job) throws SQLException {
+        return query("heartbeat", connection)
+                .set("id", job.id())
+                .set("lease_token", job.leaseToken())
+                .set("lease_seconds", job.lease().toSeconds())
+                .first(row -> true)
+                .isPresent();
     }
 }

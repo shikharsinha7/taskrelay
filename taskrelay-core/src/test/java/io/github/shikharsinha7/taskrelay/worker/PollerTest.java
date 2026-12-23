@@ -4,7 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 import io.github.shikharsinha7.taskrelay.background.Loop;
-import io.github.shikharsinha7.taskrelay.sql.Statements;
+import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.support.TestDatabase;
 import io.github.shikharsinha7.taskrelay.support.TestQueue;
 import java.sql.Connection;
@@ -134,7 +134,7 @@ class PollerTest {
     }
 
     private Poller poller(DataSource dataSource) {
-        Claimer claimer = new Claimer(dataSource, new Statements(), "worker-1", List.of(queue.name()));
+        Claimer claimer = new Claimer(new QueueDatabase(dataSource), "worker-1", List.of(queue.name()));
         return new Poller(claimer, slots, job -> {
             started.incrementAndGet();
             mayEnd.acquireUninterruptibly();

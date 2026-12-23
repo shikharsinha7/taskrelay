@@ -4,7 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
-import io.github.shikharsinha7.taskrelay.sql.Statements;
+import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.support.Row;
 import io.github.shikharsinha7.taskrelay.support.TestDatabase;
 import io.github.shikharsinha7.taskrelay.support.TestQueue;
@@ -40,7 +40,7 @@ class ExclusiveClaimTest {
             for (int i = 0; i < WORKERS; i++) {
                 String id = "worker-" + i;
                 workers.add(threads.submit(() -> {
-                    Claimer claimer = new Claimer(pool, new Statements(), id, List.of(queue.name()));
+                    Claimer claimer = new Claimer(new QueueDatabase(pool), id, List.of(queue.name()));
                     together.await();
                     return claimUntilEmpty(claimer, id);
                 }));

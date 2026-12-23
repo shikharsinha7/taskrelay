@@ -3,8 +3,10 @@ package io.github.shikharsinha7.taskrelay.worker;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
+import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.sql.Statements;
 import io.github.shikharsinha7.taskrelay.support.BrokenSql;
+import io.github.shikharsinha7.taskrelay.support.Hooks;
 import io.github.shikharsinha7.taskrelay.support.TestDatabase;
 import io.github.shikharsinha7.taskrelay.support.TestQueue;
 import java.sql.Connection;
@@ -13,13 +15,16 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AutoClose;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.postgresql.ds.PGSimpleDataSource;
 
 /** Which jobs a worker takes when it has free slots: how many, of which kind, from which queue. */
 class ClaimerTest {
@@ -47,9 +52,37 @@ class ClaimerTest {
         ClaimedJob job = claimer().claim(1).getFirst();
 
         assertThat(job).isEqualTo(new ClaimedJob(id, queue.name(), "send_email", "{\"n\": 1}", 1, 3,
-                queue.job(id).uuid("lease_token"), Duration.ofSeconds(45)));
+                queue.job(id).uuid("lease_token"), Duration.ofSeconds(45), job.sentAt()));
         assertThat(queue.job(id).text("worker_id")).isEqualTo("worker-1");
         assertThat(job).hasToString("job " + id + " (send_email, attempt 1 of 3)");
+    }
+
+    /** The database starts the lease when the claim arrives. Counting from before it was sent errs on the safe side. */
+    @Test
+    void theWorkerCountsTheLeaseFromBeforeItSentTheClaim() throws SQLException {
+        queue.enqueue();
+        queue.enqueue(Map.of("serialization_key", "a"));
+        Map<String, Long> sent = new ConcurrentHashMap<>();
+        DataSource slow = new PGSimpleDataSource() {
+            @Override
+            public Connection getConnection() throws SQLException {
+                Connection real = database.connect();
+                for (String claim : List.of("claim_batch", "claim_keyed")) {
+                    real = Hooks.before(claim, real, () -> {
+                        sent.put(claim, System.nanoTime());
+                        Thread.sleep(50);
+                        return null;
+                    });
+                }
+                return real;
+            }
+        };
+        List<ClaimedJob> jobs = new Claimer(new QueueDatabase(slow), "worker-1", List.of(queue.name())).claim(5);
+
+        assertThat(jobs).hasSize(2);
+        assertThat(jobs.getFirst().sentAt() - sent.get("claim_batch")).isNotPositive();
+        assertThat(jobs.getLast().sentAt() - sent.get("claim_keyed")).isNotPositive();
+        assertThat(jobs.getLast().sentAt()).as("each claim has its own").isGreaterThan(jobs.getFirst().sentAt());
     }
 
     @Test
@@ -77,7 +110,7 @@ class ClaimerTest {
     /** There is no data source here at all: a busy worker must not take a connection from its handlers. */
     @Test
     void withoutAFreeSlotItDoesNotEvenAskForAConnection() throws SQLException {
-        Claimer busy = new Claimer(null, new Statements(), "worker-1", List.of(queue.name()));
+        Claimer busy = new Claimer(null, "worker-1", List.of(queue.name()));
 
         assertThat(busy.claim(0)).isEmpty();
         assertThat(busy.claim(-1)).isEmpty();
@@ -164,7 +197,7 @@ class ClaimerTest {
             other.setAutoCommit(false);
             assertThat(queue.claimKeyed(other, "other")).isPresent();
 
-            Claimer claimer = new Claimer(database.dataSource(ours), new Statements(), "worker-1", List.of(queue.name()));
+            Claimer claimer = new Claimer(new QueueDatabase(database.dataSource(ours)), "worker-1", List.of(queue.name()));
             Future<List<ClaimedJob>> racing = thread.submit(() -> claimer.claim(5));
             queue.waitUntilBlocked(ours);
             other.commit();
@@ -205,7 +238,8 @@ class ClaimerTest {
     }
 
     private static Claimer claimer(Statements statements, String... queues) {
-        return new Claimer(database.dataSource(), statements, "worker-1", List.of(queues));
+        return new Claimer(new QueueDatabase(database.dataSource(), statements, QueueDatabase.DEFAULT_LIMIT), "worker-1",
+                List.of(queues));
     }
 
     private void plain(int jobs) throws SQLException {

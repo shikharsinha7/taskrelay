@@ -159,7 +159,7 @@ plan; the rest came up while writing this document.
 | T-F-26 | A worker claims a job type it doesn't know (rolling deploy) | Given back for 30 s; never `dead` | `taskrelay_unknown_type_total` |
 | T-F-27 | Claiming more jobs than there are free slots | Doesn't happen: the batch size is the number of free slots | Expired leases far above crashes |
 | T-F-28 | One hot `serialization_key` with a deep backlog | The keyed claim walks past the blocked jobs. A known limit | Claim latency |
-| T-F-29 | A heartbeat goes out while the same job's completion is committing | It waits for the row lock and then matches nothing, which looks like a lost lease. The runner takes the job off the heartbeat list first, and the heartbeat waits 200 ms at most | A healthy job interrupted |
+| T-F-29 | A heartbeat goes out while the same job's completion is committing | It finds the row locked, or finds nothing, which looks like a lost lease. The runner takes the job off the heartbeat list first, and a heartbeat never waits for a lock | A healthy job interrupted |
 | T-F-30 | An interrupt meant for one job arrives when the thread has moved on to the next | Interrupting and finishing a job are mutually exclusive, and the interrupt flag is cleared between jobs | The wrong job fails |
 | T-F-31 | An `Idempotency-Key` comes back with a different job | `422 IDEMPOTENCY_KEY_REUSED`; nothing is enqueued | – |
 | T-F-32 | The machine is suspended (laptop lid, VM pause) | On Linux the monotonic clock stops too, so the worker's own deadline doesn't notice. The token does: its next write returns 0 rows | `taskrelay_fenced_total` |
@@ -167,6 +167,7 @@ plan; the rest came up while writing this document.
 | T-F-34 | A dead job is replayed, but a newer job has taken its `dedupe_key` | The unique index refuses it (`23505`) and the job stays dead: `409 DEDUPE_KEY_TAKEN`. A bulk replay skips such jobs instead of failing as a whole | – |
 | T-F-35 | One odd job makes a statement that handles many jobs fail | The reaper would stop for every job. The one known way to do it, a backoff that overflows after 1,024 attempts, is closed in `retry_delay()` | Expired running jobs |
 | T-F-36 | Two producers hold transactions open and enqueue the same keys in opposite orders | A deadlock. PostgreSQL ends one of them with `40P01`; its transaction rolls back, job and business data together, and the producer retries it | Errors at the producer |
+| T-F-37 | One of the queue's own statements waits too long: behind a lock on the whole table, or for an answer that got lost | After 5 s PostgreSQL is asked to cancel it; if the network is silent too, the driver gives the connection up. A handler's own SQL has no limit | Errors in the worker's log |
 
 ## 6. API
 
@@ -298,11 +299,20 @@ nothing outside the database.
   for the same reason, and changes the kind once per round of its queues: if both changed every time, two queues would
   fall into step with the two kinds, and one queue's keyed jobs would never come first. If the database fails after some
   jobs of a round were claimed, those are run: dropping them would leave them stuck until their leases end.
-- **Heartbeater:** one thread, separate from the handlers so that a busy pool can't starve it. A job leaves its list
-  before `complete` runs (T-F-29).
+- **Heartbeater:** one thread, separate from the handlers so that a busy pool can't starve it. A heartbeat that fails is
+  tried again after a tenth of the lease. A job leaves its list before `complete` runs (T-F-29). Because one thread serves
+  all jobs, no heartbeat waits for a row lock: the statement takes the lock with `NOWAIT` and is tried again soon. (The
+  plan had a `lock_timeout` of 200 ms, which is a session setting or a transaction around every heartbeat.)
 - **Self-fencing:** for each job the worker keeps a deadline: the monotonic time just before it sent the last claim or
   heartbeat that succeeded, plus the lease. Past it, the reaper may have acted, so the handler is interrupted. This
-  saves wasted work; correctness rests on the token (T-F-32).
+  saves wasted work; correctness rests on the token (T-F-32). A second thread watches the deadlines and never touches the
+  database. The plan had one thread for both, but if the network goes silent that thread is stuck in a heartbeat at the
+  very moment it should notice.
+- **Limits on the queue's own statements** (T-F-37): 5 s, then PostgreSQL is asked to cancel; if the network is silent as
+  well, the driver gives up the connection after 10 to 15 s. Both are needed. If the worker only stopped listening, a
+  claim held up by a lock would go through later and take jobs for nobody. If it only asked for the cancellation, one lost
+  answer could block the poller for good. With the default lease of 30 s, a heartbeat still gets through in time after a
+  connection that died. A handler's own SQL has no limit.
 - **Shutdown (SIGTERM):** stop polling, give handlers 20 s, interrupt the rest. A handler that stopped has its job
   released with its attempt given back. One that didn't keeps its lease until it expires.
 - **`max_runtime`** is set where a handler is registered, per job type. The schema has no column for it, and it
@@ -326,11 +336,11 @@ Three consequences for producers:
 
 **The SQL lives in one file**, `statements.sql` in the core, each statement under a name and with named parameters.
 `SqlFile` reads it, `Query` runs one of them. The file is based on the plan's checked statements. Besides `finished_at`
-(rule 7) it changes six things: a claim reads the lease length from the queue's row instead of being told; `enqueue`
+(rule 7) it changes seven things: a claim reads the lease length from the queue's row instead of being told; `enqueue`
 takes the caller's `max_attempts`; a delay is added to the database's clock instead of the caller's; `claim_keyed`
 respects a paused queue (the plan's version kept handing out keyed jobs); `metrics_depth` counts each status from its
-own partial index (the plan's version read every finished job, 86 ms for a million of them in the build sandbox); and
-two nodes can purge at once without waiting for each other.
+own partial index (the plan's version read every finished job, 86 ms for a million of them in the build sandbox); two
+nodes can purge at once without waiting for each other; and `heartbeat` fails at once on a locked row instead of waiting.
 
 **Keyed claims.** `claim_keyed` takes one job whose key has nothing running. Two workers can still pick two jobs of one
 key at the same moment; the unique index refuses the second with SQLSTATE `23505`, and that worker tries again, three

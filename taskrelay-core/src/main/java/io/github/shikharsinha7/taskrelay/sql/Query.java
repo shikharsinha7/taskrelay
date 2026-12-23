@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -21,6 +22,7 @@ public final class Query {
     private final SqlStatement statement;
     private final Connection connection;
     private final Map<String, Object> values = new HashMap<>();
+    private Duration limit = Duration.ZERO;
 
     Query(SqlStatement statement, Connection connection) {
         this.statement = statement;
@@ -34,6 +36,12 @@ public final class Query {
         }
         // The driver takes java.time's OffsetDateTime but not Instant.
         values.put(parameter, value instanceof Instant instant ? instant.atOffset(ZoneOffset.UTC) : value);
+        return this;
+    }
+
+    /** How long the statement may take before PostgreSQL is asked to cancel it, in whole seconds. Zero: no limit. */
+    Query limit(Duration limit) {
+        this.limit = limit;
         return this;
     }
 
@@ -68,6 +76,7 @@ public final class Query {
         }
         PreparedStatement prepared = connection.prepareStatement(statement.jdbcSql());
         try {
+            prepared.setQueryTimeout(Math.toIntExact(limit.toSeconds()));
             int position = 1;
             for (String parameter : statement.parameters()) {
                 prepared.setObject(position++, values.get(parameter));

@@ -81,8 +81,12 @@ SELECT id, type, payload, attempts, max_attempts, lease_token, lease_seconds FRO
 
 -- name: heartbeat
 -- Extend the lease. No row back: the lease is lost, so stop the handler and don't commit its effects.
+-- NOWAIT: if somebody has the row locked, this fails at once (55P03) and is tried again soon. One thread sends the
+-- heartbeats of all jobs, so it must not wait for one of them. NO KEY: the lock an UPDATE like this takes anyway. A plain
+-- FOR UPDATE would collide with a handler's open transaction that has a foreign key to its own job.
 UPDATE jobs SET lease_until = now() + make_interval(secs => :lease_seconds), updated_at = now()
-WHERE id = :id AND lease_token = :lease_token AND status = 'running'
+WHERE id = (SELECT id FROM jobs WHERE id = :id AND lease_token = :lease_token AND status = 'running'
+            FOR NO KEY UPDATE NOWAIT)
 RETURNING lease_until;
 
 -- name: complete

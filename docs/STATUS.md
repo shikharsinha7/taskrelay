@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W2.1 (slot pool and poller)   Last updated: 2026-12-22
+Project: TaskRelay   Step: W2.2 (heartbeat and self-fencing)   Last updated: 2026-12-22
 
 ## Checkpoint gates
 
@@ -28,8 +28,8 @@ Project: TaskRelay   Step: W2.1 (slot pool and poller)   Last updated: 2026-12-2
 | W1.2 | `feat(queue): claim with SKIP LOCKED, lease and fencing token` | done |
 | W1.3 | `test(queue): exclusive claims across 16 workers, attempt rows equal jobs` | done |
 | W2.1 | `feat(worker): slot pool and poller that claims only for free slots` | done |
-| W2.2 | `feat(worker): heartbeat with lease-loss interruption and self-fencing` | next |
-| W2.3 | `feat(worker): fenced completion for plain and transactional handlers` | |
+| W2.2 | `feat(worker): heartbeat with lease-loss interruption and self-fencing` | done |
+| W2.3 | `feat(worker): fenced completion for plain and transactional handlers` | next |
 | W2.4 | `feat(retry): equal-jitter backoff, dead state and permanent failures` | |
 | W2.5 | `feat(reaper): requeue expired leases and count the crashed attempt` | |
 | W3 | zombie, graceful shutdown, dead-letter replay, invariant queries | |
@@ -75,13 +75,17 @@ Project: TaskRelay   Step: W2.1 (slot pool and poller)   Last updated: 2026-12-2
 | 2026-12-22 | GitHub | W1.1 to W1.3 pushed; `main` compared with the W1.3 snapshot | identical |
 | 2026-12-22 | Build sandbox | W2.1: `./mvnw verify` in a clean folder with an empty Maven cache | 201 tests green (198 in the core, 3 in the app) |
 | 2026-12-22 | Build sandbox | W2.1: 26 mutants of the poller, the slots and the loop | 24 of 26 caught, 3 of them because the tests hang. The 2 survivors are two guards for one thing: a slot is given back in a `finally`, after a `catch` that lets nothing through. Without either one alone nothing changes; without both, the test fails |
+| 2026-12-22 | Build sandbox | W2.2: a row of `jobs` locked by another session, on PostgreSQL 16.16 | A heartbeat with `NOWAIT` fails at once with `55P03`. With `FOR UPDATE` it also fails while a handler's open transaction has a foreign key to its own job; with `FOR NO KEY UPDATE` it goes through |
+| 2026-12-22 | Build sandbox | W2.2: a statement sent into a network that has gone silent, with the default limits | given up after 15.0 s, connection closed |
+| 2026-12-22 | Build sandbox | W2.2: `./mvnw verify` in a clean folder with an empty Maven cache | 224 tests green (221 in the core, 3 in the app) |
+| 2026-12-22 | Build sandbox | W2.2: 34 mutants (the heartbeat's SQL, the deadline, the interrupt, the two threads, the limits) | 33 of 34 caught. The survivor drops `status = 'running'` from the heartbeat, which changes nothing: only a running job has a token. Five more survived the first run, all because of weak tests: nobody measured whether a locked row makes the heartbeat wait, the clock's overflow was tested on one side only (twice), the two threads of the interrupt test hardly ever met, and one assertion about the claim's send time was too loose |
 
 ## This step
 
-Done:      `Loop` (one step, over and over, on a thread of its own), `SlotPool` (a fixed number of threads without a
-           waiting line) and `Poller` (claims for the free slots, and waits longer the emptier the queue is).
-Next:      W2.2, the heartbeat: leases are renewed, a lost one interrupts the handler, and a worker that can't reach the
-           database stops by itself.
+Done:      `Heartbeater` renews the leases of the running jobs, and `RunningJob` is what a handler and the heartbeater share.
+           A lost lease interrupts the handler, and so does a database that can't be reached for a whole lease; a thread
+           of its own watches for that. `QueueDatabase` limits how long the queue's own statements may take.
+Next:      W2.3, running handlers: plain and transactional ones, and the completion that needs the token.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,

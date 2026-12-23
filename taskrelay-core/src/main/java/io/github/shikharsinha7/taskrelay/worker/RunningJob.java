@@ -1,0 +1,107 @@
+package io.github.shikharsinha7.taskrelay.worker;
+
+import io.github.shikharsinha7.taskrelay.JobContext;
+
+/**
+ * A claimed job while its handler runs: what the handler sees of it, and what the heartbeater knows about its lease.
+ *
+ * <p>Two threads meet here. The slot's thread runs the handler, and the heartbeater may have to interrupt it. Every method
+ * is synchronized, so an interrupt comes either before {@link #handlerEnded()}, which clears it, or not at all. It can't
+ * hit the job that the same thread runs next.
+ *
+ * <p>All times are {@code System.nanoTime()}. They are compared by subtracting, because that clock may overflow.
+ */
+final class RunningJob implements JobContext {
+
+    private final ClaimedJob claim;
+    private final long lease;
+
+    private Thread handler; // null once the handler has ended
+    private String lostBecause; // null while the lease is ours, as far as we know
+    private long deadline;
+    private long nextBeat;
+
+    /** Created on the thread that is going to run the handler. */
+    RunningJob(ClaimedJob claim) {
+        this.claim = claim;
+        this.lease = claim.lease().toNanos();
+        this.handler = Thread.currentThread();
+        renewed(claim.sentAt());
+    }
+
+    ClaimedJob claim() {
+        return claim;
+    }
+
+    /** The lease was extended by a statement sent at this time, so it lasts at least until that time plus its length. */
+    synchronized void renewed(long sentAt) {
+        deadline = sentAt + lease;
+        nextBeat = sentAt + lease / 3; // two can fail before the lease runs out
+    }
+
+    synchronized boolean isBeatDue(long now) {
+        return lostBecause == null && now - nextBeat >= 0;
+    }
+
+    /** Assumes that this heartbeat will fail and has to be tried again soon. If it doesn't, renewed() corrects that. */
+    synchronized void beatStarted(long now) {
+        nextBeat = now + lease / 10;
+    }
+
+    /** True if no heartbeat has got through for a whole lease and nobody has said so yet. Another worker may have the job. */
+    synchronized boolean isOverdue(long now) {
+        return lostBecause == null && now - deadline >= 0;
+    }
+
+    /** Final: a heartbeat that succeeds after all changes nothing, because the handler has already been told to stop. */
+    synchronized void loseLease(String because) {
+        if (lostBecause != null) {
+            return;
+        }
+        lostBecause = because;
+        if (handler != null) {
+            handler.interrupt();
+        }
+    }
+
+    /** Called by the handler's thread. From here on nobody interrupts it, and an interrupt that came just now is gone. */
+    synchronized void handlerEnded() {
+        handler = null;
+        Thread.interrupted();
+    }
+
+    @Override
+    public synchronized boolean isLeaseLost() {
+        return lostBecause != null;
+    }
+
+    @Override
+    public long jobId() {
+        return claim.id();
+    }
+
+    @Override
+    public String type() {
+        return claim.type();
+    }
+
+    @Override
+    public String payload() {
+        return claim.payload();
+    }
+
+    @Override
+    public int attempt() {
+        return claim.attempt();
+    }
+
+    @Override
+    public int maxAttempts() {
+        return claim.maxAttempts();
+    }
+
+    @Override
+    public String toString() {
+        return claim.toString();
+    }
+}

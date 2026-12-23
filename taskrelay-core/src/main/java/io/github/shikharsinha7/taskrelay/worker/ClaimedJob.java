@@ -10,9 +10,11 @@ import java.util.UUID;
  * @param leaseToken proof of ownership. Every later write has to present it, and it stops matching once the job is taken
  *                   back
  * @param lease      how long the job is ours without a heartbeat
+ * @param sentAt     {@code System.nanoTime()} just before the claim was sent. The database started the lease after that,
+ *                   so a worker that counts from here stops too early rather than too late
  */
 public record ClaimedJob(long id, String queue, String type, String payload, int attempt, int maxAttempts,
-        UUID leaseToken, Duration lease) {
+        UUID leaseToken, Duration lease, long sentAt) {
 
     /** For log lines: without the payload, which may hold personal data, and without the token. */
     @Override

@@ -1,12 +1,12 @@
 package io.github.shikharsinha7.taskrelay.worker;
 
+import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.sql.Statements;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -29,17 +29,15 @@ public final class Claimer {
     /** After losing this many races for keys in one call, leave the keyed jobs to the winners until the next call. */
     private static final int MAX_LOST_RACES = 3;
 
-    private final DataSource dataSource;
-    private final Statements statements;
+    private final QueueDatabase database;
     private final String workerId;
     private final List<String> queues;
 
     private int nextQueue;
     private boolean keyedFirst;
 
-    public Claimer(DataSource dataSource, Statements statements, String workerId, List<String> queues) {
-        this.dataSource = dataSource;
-        this.statements = statements;
+    public Claimer(QueueDatabase database, String workerId, List<String> queues) {
+        this.database = database;
         this.workerId = workerId;
         this.queues = List.copyOf(queues);
     }
@@ -55,18 +53,20 @@ public final class Claimer {
         if (freeSlots <= 0) {
             return claimed;
         }
-        try (Connection connection = dataSource.getConnection()) {
-            connection.setAutoCommit(true);
-            for (int i = 0; i < queues.size() && claimed.size() < freeSlots; i++) {
-                String queue = queues.get((nextQueue + i) % queues.size());
-                if (keyedFirst) {
-                    claimKeyed(connection, queue, freeSlots, claimed);
-                    claimPlain(connection, queue, freeSlots, claimed);
-                } else {
-                    claimPlain(connection, queue, freeSlots, claimed);
-                    claimKeyed(connection, queue, freeSlots, claimed);
+        try {
+            database.run((sql, connection) -> {
+                for (int i = 0; i < queues.size() && claimed.size() < freeSlots; i++) {
+                    String queue = queues.get((nextQueue + i) % queues.size());
+                    if (keyedFirst) {
+                        claimKeyed(sql, connection, queue, freeSlots, claimed);
+                        claimPlain(sql, connection, queue, freeSlots, claimed);
+                    } else {
+                        claimPlain(sql, connection, queue, freeSlots, claimed);
+                        claimKeyed(sql, connection, queue, freeSlots, claimed);
+                    }
                 }
-            }
+                return null;
+            });
         } catch (SQLException e) {
             if (claimed.isEmpty()) {
                 throw e;
@@ -81,20 +81,20 @@ public final class Claimer {
         return claimed;
     }
 
-    private void claimPlain(Connection connection, String queue, int freeSlots, List<ClaimedJob> claimed)
+    private void claimPlain(Statements sql, Connection connection, String queue, int freeSlots, List<ClaimedJob> claimed)
             throws SQLException {
         int batch = freeSlots - claimed.size();
         if (batch > 0) {
-            claimed.addAll(statements.claimBatch(connection, queue, workerId, batch));
+            claimed.addAll(sql.claimBatch(connection, queue, workerId, batch));
         }
     }
 
-    private void claimKeyed(Connection connection, String queue, int freeSlots, List<ClaimedJob> claimed)
+    private void claimKeyed(Statements sql, Connection connection, String queue, int freeSlots, List<ClaimedJob> claimed)
             throws SQLException {
         int lostRaces = 0;
         while (claimed.size() < freeSlots && lostRaces < MAX_LOST_RACES) {
             try {
-                Optional<ClaimedJob> job = statements.claimKeyed(connection, queue, workerId);
+                Optional<ClaimedJob> job = sql.claimKeyed(connection, queue, workerId);
                 if (job.isEmpty()) {
                     return;
                 }
