@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W3.0 (CI: the image build downloads nothing)   Last updated: 2026-12-23
+Project: TaskRelay   Step: W3.1 (a whole worker as the zombie)   Last updated: 2026-12-23
 
 ## Checkpoint gates
 
@@ -33,8 +33,8 @@ Project: TaskRelay   Step: W3.0 (CI: the image build downloads nothing)   Last u
 | W2.4 | `feat(retry): equal-jitter backoff, dead state and permanent failures` | done |
 | W2.5 | `feat(reaper): requeue expired leases and count the crashed attempt` | done |
 | W3.0 | `ci: build the image from the Maven files the tests have downloaded` (not in the plan) | done |
-| W3.1 | `test(fencing): zombie worker is rejected and its transactional effect rolls back` | next |
-| W3.2 | `feat(worker): graceful shutdown releases unfinished jobs without burning attempts` | |
+| W3.1 | `test(fencing): zombie worker is rejected and its transactional effect rolls back` | done |
+| W3.2 | `feat(worker): graceful shutdown releases unfinished jobs without burning attempts` | next |
 | W3.3 | `feat(dlq): replay dead jobs with a fresh budget and intact history` | |
 | W3.4 | `test(invariants): verify queries plus corruption tests that prove they can fail` | |
 | W4 | chaos, mutants, API, the Compose `SIGKILL` run; tag `v0.1-core` | |
@@ -98,12 +98,15 @@ Project: TaskRelay   Step: W3.0 (CI: the image build downloads nothing)   Last u
 | 2026-12-23 | GitHub | W2.1 to W2.5 pushed; `main` compared with the W2.5 snapshot | identical |
 | 2026-12-23 | Build sandbox | W3.0: the image built without a cache and without a route to Maven Central, before and after the change | before: fails while downloading Maven, as on CI. After, with the `~/.m2` that `./mvnw verify` had just filled from nothing: builds |
 | 2026-12-23 | Build sandbox | W3.0: the same Dockerfile without that `~/.m2`, as on a laptop | the first build downloads everything, the next ones nothing, and a build cache from before this change is still used. Then `docker compose up -d --wait`: PostgreSQL, the API and two workers healthy |
+| 2026-12-23 | Build sandbox | W3.1: `./mvnw verify` in a clean folder with an empty Maven cache | 267 tests green (257 in the core, 10 in the app) |
+| 2026-12-23 | Build sandbox | W3.1: `ZombieWorkerTest` alone against 14 mutants of the claim, the completion, the reaper and the runner | 13 of 14 caught. The survivor closes attempts without looking at the token, which makes no difference here, because the reaper has closed the zombie's attempt already; `FencingStatementTest` catches it. A completion that ignores the token (M1) is noticed only when the zombie wakes up while the second worker is still busy. Once the job is finished, its status alone turns the zombie away |
 
 ## This step
 
-Done:      The image build on CI takes Maven and the dependencies from the tests' `~/.m2` instead of downloading them again.
-           It is a step of the `test` job now, and there is no `docker-build` job any more.
-Next:      W3.1, a whole worker as the zombie.
+Done:      `ZombieWorkerTest`: a whole worker loses its network in the middle of a job, a second one does the job, and the
+           first comes back. One effect is left, and the attempts read `fenced` and `succeeded`. The mutant table in
+           design.md, flattened by a formatting script in W2.5, is a table again.
+Next:      W3.2, the graceful shutdown.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,

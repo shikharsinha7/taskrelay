@@ -396,8 +396,9 @@ and long everywhere else, so a slow machine can't expire one by accident.
    first worker then tries returns no row and changes nothing. They were written together with the statements, not
    before them: `main` stays green at every commit, so each test was seen failing by breaking the SQL instead.
 4. **Worker tests.** Real threads: success, retry, permanent failure, a job that outlives three leases by heartbeat, a
-   zombie whose effect rolls back, a lost lease that interrupts, shutdown, a handler that ignores the interrupt, an
-   unknown type, slot discipline, `max_runtime`.
+   zombie whose effect rolls back (a whole worker, cut off from the database until another one has its job), a lost
+   lease that interrupts, shutdown, a handler that ignores the interrupt, an unknown type, slot discipline,
+   `max_runtime`.
 5. **Concurrency tests.** 20,000 jobs and 16 workers, each job claimed once (W1.3); five keys, 300 jobs and 12 workers,
    no overlap; 16 threads enqueuing one key; three competing schedulers under each policy.
 6. **Chaos.** In the build: 12 workers, 3,000 jobs, a 1 s lease; per run of a handler about 2% vanish holding the claim,
@@ -408,17 +409,19 @@ and long everywhere else, so a slow machine can't expire one by accident.
    In the plan's trial run M4 was seen only by chaos and M11 by no test at all. The statement tests written in P4 catch
    both, because they stage the moment that matters instead of hoping for it:
 
-   | Mutant | What should catch it | |---|---| | M1 `complete` ignores the token | Only the statement tests, with their
-   staged zombie. The chaos run can't see it, because `status = 'running'` still lets one completion through and no more
-   | | M2 `fail` ignores the token | Statement tests; chaos only when the timing lines up, which doesn't count | | M3
-   `heartbeat` ignores the token | Statement tests | | M4 closing the attempt ignores the token | Statement tests (the
-   zombie must not close the healthy worker's attempt); chaos, through `v_one_winning_attempt` | | M5 the reaper
-   forgives the crashed attempt | Statement tests; the poison pill | | M6 the reaper leaves the attempt open | Statement
-   tests; chaos | | M7 the claim writes no attempt row | Statement tests; chaos | | M8 a release uses up the attempt |
-   Statement tests | | M9 the claim ignores `run_at` | Statement tests | | M10 the claim ignores a paused queue |
-   Statement tests | | M11 `FOR UPDATE` without `SKIP LOCKED` | A statement test that holds one job's row lock and gives
-   the claim 1 s to take the next job. No check of the results can see it: they are correct, only slower. The benchmark
-   shows by how much |
+   | Mutant | What should catch it |
+   |---|---|
+   | M1 `complete` ignores the token | The statement tests, with their staged zombie, and `ZombieWorkerTest`, when the zombie wakes up while another worker has the job. The chaos run can't see it, because `status = 'running'` still lets one completion through and no more |
+   | M2 `fail` ignores the token | Statement tests; chaos only when the timing lines up, which doesn't count |
+   | M3 `heartbeat` ignores the token | Statement tests |
+   | M4 closing the attempt ignores the token | Statement tests (the zombie must not close the healthy worker's attempt); chaos, through `v_one_winning_attempt` |
+   | M5 the reaper forgives the crashed attempt | Statement tests; the poison pill |
+   | M6 the reaper leaves the attempt open | Statement tests; chaos |
+   | M7 the claim writes no attempt row | Statement tests; chaos |
+   | M8 a release uses up the attempt | Statement tests |
+   | M9 the claim ignores `run_at` | Statement tests |
+   | M10 the claim ignores a paused queue | Statement tests |
+   | M11 `FOR UPDATE` without `SKIP LOCKED` | A statement test that holds one job's row lock and gives the claim 1 s to take the next job. No check of the results can see it: they are correct, only slower. The benchmark shows by how much |
 
 ## 9. Open questions
 
