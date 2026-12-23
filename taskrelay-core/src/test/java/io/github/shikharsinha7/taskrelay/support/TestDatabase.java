@@ -1,5 +1,6 @@
 package io.github.shikharsinha7.taskrelay.support;
 
+import java.io.IOException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -7,6 +8,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.testcontainers.containers.Container;
+import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -67,6 +70,14 @@ public record TestDatabase(String url, String username, String password) {
                 return connection;
             }
         };
+    }
+
+    /** Runs a script the way an operator would: psql -At, with nothing but rows on standard output. */
+    public Container.ExecResult psql(String script) throws IOException, InterruptedException {
+        String name = url.substring(url.lastIndexOf('/') + 1);
+        String file = "/tmp/" + name + ".sql";
+        Server.CONTAINER.copyFileToContainer(Transferable.of(script), file);
+        return Server.CONTAINER.execInContainer("psql", "-U", username, "-d", name, "-At", "-f", file);
     }
 
     public Connection connect() throws SQLException {

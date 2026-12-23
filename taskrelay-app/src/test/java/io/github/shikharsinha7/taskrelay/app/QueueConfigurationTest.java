@@ -7,8 +7,10 @@ import static org.awaitility.Awaitility.await;
 import io.github.shikharsinha7.taskrelay.JobClient;
 import io.github.shikharsinha7.taskrelay.JobSpec;
 import io.github.shikharsinha7.taskrelay.background.Reaper;
+import io.github.shikharsinha7.taskrelay.support.InvariantChecks;
 import io.github.shikharsinha7.taskrelay.support.TestDatabase;
 import io.github.shikharsinha7.taskrelay.worker.Worker;
+import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -49,6 +51,23 @@ class QueueConfigurationTest {
             await().untilAsserted(() -> assertThat(status(lost)).isEqualTo("queued"));
 
             assertThat(status(waiting)).isEqualTo("queued");
+        }
+    }
+
+    /** scripts/verify.sql is meant for a database that this app has worked on, with all of its handlers. */
+    @Test
+    void afterOneJobOfEveryKindTheInvariantsHold() throws Exception {
+        try (ConfigurableApplicationContext app = start("--taskrelay.worker.enabled=true")) {
+            JobClient client = new JobClient(database.dataSource());
+            for (String type : List.of("effect", "effect_plain", "effect_idempotent", "effect_slow")) {
+                client.enqueue(JobSpec.of(type).build());
+            }
+            await().untilAsserted(() -> assertThat(jdbc.sql("SELECT count(*) FROM jobs WHERE status = 'succeeded'")
+                    .query(Long.class).single()).isEqualTo(4));
+        }
+
+        try (Connection connection = database.connect()) {
+            assertThat(InvariantChecks.violations(connection)).isEmpty();
         }
     }
 

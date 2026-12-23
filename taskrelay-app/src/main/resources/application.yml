@@ -13,7 +13,7 @@ spring:
       maximum-pool-size: 9
       connection-timeout: 2000
   flyway:
-    # V1 (the queue) comes from taskrelay-core's jar, V2 (the demo tables) from this module.
+    # V1 and V3 (the queue) come from taskrelay-core's jar, V2 and V4 (the demo tables) from this module.
     locations: classpath:db/migration
 
 taskrelay:

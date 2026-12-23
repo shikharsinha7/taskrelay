@@ -87,6 +87,9 @@ A worker never sleeps through a backoff.
   free of demo tables.
 - `V3__replay_budget.sql` in the core (W3.3): `jobs.attempts_before`, the number of attempts a job had used up when it
   was last replayed. See "Replay" in section 7.
+- `V4__effects_of_every_demo_handler.sql` in the app (W3.4): the view `effects` shows the work of all three kinds of
+  demo handler. V2's view showed only the transactional one's, and `v_effect_exactly_once` would have reported every
+  healthy job of the other two.
 - A migration that has been committed is never edited. Changes go into a new file.
 
 **Two modules.** `taskrelay-core` is the queue: plain JDBC and SLF4J, no Spring, so any Java program can embed it. The
@@ -95,9 +98,10 @@ configuration, metrics and the demo handlers. One image plays both roles, API or
 
 ## 4. Invariants
 
-Each one is enforced by the database where possible and checked by a test. `docs/invariants.md` (P5) names the test
-for every row. The eleven queries in `scripts/verify.sql` return rows only when something is wrong; they run after
-every chaos run.
+Each one is enforced by the database where possible and checked by a test. `docs/invariants.md` (P5) names the test for
+every row. The twelve queries in `scripts/verify.sql` return rows only when something is wrong. They can be run against
+any database at any time, and after every chaos run they are. Each has been seen failing: a check that never finds
+anything looks just like a healthy database.
 
 | ID | Invariant | Enforced by | Tested by |
 |---|---|---|---|
@@ -106,7 +110,7 @@ every chaos run.
 | T-INV-3 | After a claim, only the holder of the current token can change the job. At most one attempt per job ends `succeeded`. | `WHERE lease_token = :lease_token` on every write; a new token on every claim | Zombie tests; `v_one_winning_attempt`; mutants M1 to M4 |
 | T-INV-4 | `attempts` equals the number of attempt rows and the highest attempt number, and never passes `max_attempts`. A running job has exactly one open attempt, with the current token; any other job has none. | The claim writes both in one statement; `UNIQUE (job_id, attempt_no)`; CHECK `jobs_attempts_bounded` | `v_attempts_consistent`, `v_open_attempts`; mutants M6, M7 |
 | T-INV-5 | No job is lost or stuck. Once producers stop and the workers have had time to drain, every job is `succeeded`, `dead` or `cancelled`. | Leases and the reaper. This is a promise about time, so no constraint can hold it | Chaos test; `v_nothing_left_behind`, `v_stale_leases` |
-| T-INV-6 | At most one `queued` or `running` job per `(queue, dedupe_key)`. At most one job per `(queue, enqueue_key)`. | Unique indexes | Dedupe tests, one call at a time and 16 threads at once; `v_dedupe_unique` |
+| T-INV-6 | At most one `queued` or `running` job per `(queue, dedupe_key)`. At most one job per `(queue, enqueue_key)`. | Unique indexes | Dedupe tests, one call at a time and 16 threads at once; `v_dedupe_unique`, `v_enqueue_key_unique` |
 | T-INV-7 | At most one `running` job per `(queue, serialization_key)`. | Partial unique index | Five keys, twelve workers, no overlap; `v_one_running_per_key` |
 | T-INV-8 | With a transactional handler, every `succeeded` job has exactly one effect and no other job has any. | The effect and the fenced `complete` commit together | `v_effect_exactly_once`, `v_effect_without_success` after chaos. The plain handler must fail the first one, which shows the check works |
 | T-INV-9 | After failed attempt `a`, the job waits between 2^(a-1) and 2^a seconds, never more than 4,096. A replay starts this count again. | `retry_delay()` in SQL | 2,000 draws at several values of `a` |
@@ -431,10 +435,16 @@ and long everywhere else, so a slow machine can't expire one by accident.
 5. **Concurrency tests.** 20,000 jobs and 16 workers, each job claimed once (W1.3); five keys, 300 jobs and 12 workers,
    no overlap; 16 threads enqueuing one key; three competing schedulers under each policy.
 6. **Chaos.** In the build: 12 workers, 3,000 jobs, a 1 s lease; per run of a handler about 2% vanish holding the claim,
-   2% stall past the lease, 5% fail. Once with each kind of handler, then all eleven queries. The transactional and
+   2% stall past the lease, 5% fail. Once with each kind of handler, then all twelve queries. The transactional and
    the idempotent handler must be clean; the plain one must be flagged. Nightly, and on demand: `scripts/chaos.sh`
    against Compose, 100,000 jobs, four worker containers of five threads, `SIGKILL` at random, planted poison pills.
-7. **Mutants**, in `src/test` only (week 4). Eleven broken copies of the SQL, each with the layer that should notice.
+7. **Invariant queries** (W3.4). `scripts/verify.sql` is the plan's checked file with four changes. Every row begins
+   with the name of its check, so the bare output says what is wrong. A database error ends psql with an error code,
+   because otherwise "couldn't look" would read like "found nothing". `v_attempts_consistent` looks at every attempt
+   number and not only at the highest: the plan's version accepted attempts numbered 0 and 2. And there is a twelfth
+   query, `v_enqueue_key_unique`, for the half of T-INV-6 that had none. The tests run the same file as psql. Each test
+   damages a database of its own and expects one query to notice and the others not to.
+8. **Mutants**, in `src/test` only (week 4). Eleven broken copies of the SQL, each with the layer that should notice.
    In the plan's trial run M4 was seen only by chaos and M11 by no test at all. The statement tests written in P4 catch
    both, because they stage the moment that matters instead of hoping for it:
 

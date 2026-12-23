@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W3.3 (replaying dead jobs)   Last updated: 2026-12-23
+Project: TaskRelay   Step: W3.4 (invariant queries that can fail)   Last updated: 2026-12-23
 
 ## Checkpoint gates
 
@@ -36,8 +36,11 @@ Project: TaskRelay   Step: W3.3 (replaying dead jobs)   Last updated: 2026-12-23
 | W3.1 | `test(fencing): zombie worker is rejected and its transactional effect rolls back` | done |
 | W3.2 | `feat(worker): graceful shutdown releases unfinished jobs without burning attempts` | done |
 | W3.3 | `feat(dlq): replay dead jobs with a fresh budget and intact history` | done |
-| W3.4 | `test(invariants): verify queries plus corruption tests that prove they can fail` | next |
-| W4 | chaos, mutants, API, the Compose `SIGKILL` run; tag `v0.1-core` | |
+| W3.4 | `test(invariants): verify queries plus corruption tests that prove they can fail` | done |
+| W4.1 | `test(chaos): in-process chaos run with transactional, plain and idempotent handlers` | next |
+| W4.2 | `test(mutants): token-less complete, fail and heartbeat, forgiving reaper and friends must be caught` | |
+| W4.3 | `feat(api): enqueue, inspect, cancel and replay endpoints with problem+json errors` | |
+| W4.4 | `test(chaos): compose-based SIGKILL run with 100k jobs and poison pills`, then the tag `v0.1-core` | |
 | W5 | priorities, pause, cancel, serialization keys | |
 | W6 | cron schedules, missed runs, daylight saving | |
 | W7 | metrics and dashboard, `max_runtime`, retention | |
@@ -112,13 +115,20 @@ Project: TaskRelay   Step: W3.3 (replaying dead jobs)   Last updated: 2026-12-23
 | 2026-12-23 | Build sandbox | W3.3: 25 mutants (the replay, the backoff after it, V3, the look-ups, the retries in `JobClient`) | 25 of 25 caught, one of them because the tests hang. One survived at first: any database error was taken for a taken key, and the caller would never have heard of the real one. `ReplayTest.anyOtherErrorIsPassedOnAtOnce` covers it |
 | 2026-12-23 | Build sandbox | W3.3: a job that halts its worker's JVM, three times (`PoisonPillTest`) | `dead` after its three attempts, each `lease_expired` with a worker of its own; replayed with a handler that is fixed, it succeeds |
 | 2026-12-23 | Build sandbox | W3.3: the new image on a database volume left by W2.5, with 51 jobs | V3 applied, PostgreSQL, the API and two workers healthy |
+| 2026-12-23 | Build sandbox | W3.4: the plan's `v_attempts_consistent` with a job whose two attempts are numbered 0 and 2 | it finds nothing, because the highest number equals the number of attempts. The query looks at every number now |
+| 2026-12-23 | Build sandbox | W3.4: one job of every demo handler, then `v_effect_exactly_once` with V2's view `effects` | the plain and the idempotent handler's jobs are reported although nothing is wrong with them: the view shows only the transactional handler's table. V4 covers all three |
+| 2026-12-23 | Build sandbox | W3.4: `./mvnw verify` in a clean folder with an empty Maven cache | 334 tests green (322 in the core, 12 in the app) |
+| 2026-12-23 | Build sandbox | W3.4: 30 damaged databases (`InvariantChecksTest`) | each of the 12 queries has been seen to fail, and each damage was reported by the right query and no other |
+| 2026-12-23 | Build sandbox | W3.4: 51 mutants of the queries (each condition, join and name, and psql's settings) | 51 of 51 caught |
+| 2026-12-23 | Build sandbox | W3.4: the statement mutants again after this week's changes, 83 now | 80 of 83 caught. The survivors are the three known ones from P4: two drop part of an `ORDER BY` that the index provides anyway, and one drops a status check that the token covers |
+| 2026-12-23 | Build sandbox | W3.4: Compose, 620 jobs of all four kinds; one worker killed with `SIGKILL`, the other stopped with `docker stop` while busy; then `scripts/verify.sql` through psql | 620 succeeded with 620 effects, 5 attempts `lease_expired`; the script printed nothing. After one effect had been doubled and five attempts reopened by hand, it printed those six jobs |
 
 ## This step
 
-Done:      `JobClient.replay` puts a dead job back into the queue with the number of attempts it was enqueued with, and its
-           backoff starts again. The history stays. If a newer job has its dedupe key, the caller learns which. A job that
-           kills its worker every time ends `dead`, tested with real processes.
-Next:      W3.4, the invariant queries, each with a test that makes it fail.
+Done:      `scripts/verify.sql` asks twelve questions about a database, one for each thing that must never happen, and every
+           query has been seen to fail on damaged data. Week 3 is finished: the zombie test is green, a job that kills its
+           worker every time ends `dead`, and no query is untested.
+Next:      Week 4: W4.1, the chaos run in the build, with three kinds of handler and these queries at the end.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,

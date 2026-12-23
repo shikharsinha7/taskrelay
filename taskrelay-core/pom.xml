@@ -72,6 +72,19 @@
     </dependencies>
 
     <build>
+        <testResources>
+            <testResource>
+                <directory>src/test/resources</directory>
+            </testResource>
+            <!-- The invariant queries are a script for psql, and the tests run the same file. -->
+            <testResource>
+                <directory>${project.basedir}/../scripts</directory>
+                <includes>
+                    <include>verify.sql</include>
+                </includes>
+                <targetPath>io/github/shikharsinha7/taskrelay/support</targetPath>
+            </testResource>
+        </testResources>
         <plugins>
             <!-- The rule "no Spring in the core", checked at every build. Transitive dependencies count too. -->
             <plugin>

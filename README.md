@@ -42,6 +42,13 @@ docker compose exec postgres psql -U relay_owner -d taskrelay -c \
 A worker that is stopped properly loses no time. `docker stop taskrelay-worker-2` gives its jobs 20 seconds to finish, and
 puts those that don't back into the queue at once, without counting the attempt.
 
+Is everything as it should be? [scripts/verify.sql](scripts/verify.sql) asks twelve questions, one for each thing that must
+never happen, such as an effect that was applied twice or a job that got stuck. Once the jobs are done, this prints nothing:
+
+```
+docker compose exec -T postgres psql -U relay_owner -d taskrelay -At < scripts/verify.sql
+```
+
 ## Run the tests
 
 Needs JDK 25 and a running Docker daemon: the tests start a real PostgreSQL 16 with Testcontainers.
