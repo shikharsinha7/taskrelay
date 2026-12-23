@@ -85,6 +85,8 @@ A worker never sleeps through a backoff.
     with a token but no expiry.
 - `V2__demo.sql` in `taskrelay-app`: the `default` queue and the tables the three demo handlers write to. The core stays
   free of demo tables.
+- `V3__replay_budget.sql` in the core (W3.3): `jobs.attempts_before`, the number of attempts a job had used up when it
+  was last replayed. See "Replay" in section 7.
 - A migration that has been committed is never edited. Changes go into a new file.
 
 **Two modules.** `taskrelay-core` is the queue: plain JDBC and SLF4J, no Spring, so any Java program can embed it. The
@@ -107,8 +109,8 @@ every chaos run.
 | T-INV-6 | At most one `queued` or `running` job per `(queue, dedupe_key)`. At most one job per `(queue, enqueue_key)`. | Unique indexes | Dedupe tests, one call at a time and 16 threads at once; `v_dedupe_unique` |
 | T-INV-7 | At most one `running` job per `(queue, serialization_key)`. | Partial unique index | Five keys, twelve workers, no overlap; `v_one_running_per_key` |
 | T-INV-8 | With a transactional handler, every `succeeded` job has exactly one effect and no other job has any. | The effect and the fenced `complete` commit together | `v_effect_exactly_once`, `v_effect_without_success` after chaos. The plain handler must fail the first one, which shows the check works |
-| T-INV-9 | After failed attempt `a`, the job waits between 2^(a-1) and 2^a seconds, never more than 4,096. | `retry_delay()` in SQL | 2,000 draws at several values of `a` |
-| T-INV-10 | A dead job says why and when. A replay keeps the history and grants `queues.max_attempts` more attempts. | CHECKs; the `replay_dead` statement | `v_dead_have_reason`; replay tests |
+| T-INV-9 | After failed attempt `a`, the job waits between 2^(a-1) and 2^a seconds, never more than 4,096. A replay starts this count again. | `retry_delay()` in SQL | 2,000 draws at several values of `a` |
+| T-INV-10 | A dead job says why and when. A replay keeps the history and grants as many attempts as the job was enqueued with. | CHECKs; the `replay_dead` statement | `v_dead_have_reason`; replay tests |
 | T-INV-11 | A schedule's due time fires at most once, and a slot marked `ENQUEUED` has its job. | Primary key of `schedule_runs`; one transaction per tick | Three competing schedulers; `v_schedule_runs_linked` |
 | T-INV-12 | Giving a job back (shutdown, unknown type) doesn't use up an attempt. Without a delay the job keeps its place in the queue; with one it isn't claimed early. | The `release_lease` statement | Statement tests; shutdown tests |
 
@@ -164,7 +166,7 @@ plan; the rest came up while writing this document.
 | T-F-31 | An `Idempotency-Key` comes back with a different job | `422 IDEMPOTENCY_KEY_REUSED`; nothing is enqueued | – |
 | T-F-32 | The machine is suspended (laptop lid, VM pause) | On Linux the monotonic clock stops too, so the worker's own deadline doesn't notice. The token does: its next write returns 0 rows | `taskrelay_fenced_total` |
 | T-F-33 | Purging jobs that cron slots still point to | The slot stays, its link becomes NULL. Fast only because of the index in section 3 | Purge duration |
-| T-F-34 | A dead job is replayed, but a newer job has taken its `dedupe_key` | The unique index refuses it (`23505`) and the job stays dead: `409 DEDUPE_KEY_TAKEN`. A bulk replay skips such jobs instead of failing as a whole | – |
+| T-F-34 | A dead job is replayed, but a newer job has taken its `dedupe_key` | The unique index refuses it (`23505`) and the job stays dead. The caller learns which job has the key; over HTTP that's `409 DEDUPE_KEY_TAKEN`. A bulk replay skips such jobs instead of failing as a whole | – |
 | T-F-35 | One odd job makes a statement that handles many jobs fail | The reaper would stop for every job. The one known way to do it, a backoff that overflows after 1,024 attempts, is closed in `retry_delay()` | Expired running jobs |
 | T-F-36 | Two producers hold transactions open and enqueue the same keys in opposite orders | A deadlock. PostgreSQL ends one of them with `40P01`; its transaction rolls back, job and business data together, and the producer retries it | Errors at the producer |
 | T-F-37 | One of the queue's own statements waits too long: behind a lock on the whole table, or for an answer that got lost | After 5 s PostgreSQL is asked to cancel it; if the network is silent too, the driver gives the connection up. A handler's own SQL has no limit | Errors in the worker's log |
@@ -334,8 +336,8 @@ connection from beginning to end. For a plain one it holds none while the handle
 - **A shutdown is not a lost lease.** Both interrupt the handler, but at a shutdown the job is still this worker's, so
   `isLeaseLost()` stays false, heartbeats go on until the handler has ended, and nothing is written to `last_error`. If
   the lease was lost before, that remains the reason.
-- **Time to stop:** a worker needs 25 s at most, so whoever stops it has to wait longer. Compose has `stop_grace_period:
-  30s`; with Docker's default of 10 s it would be killed halfway (T-F-40).
+- **Time to stop:** a worker needs 25 s at most, so whoever stops it has to wait longer. Compose has
+  `stop_grace_period: 30s`; with Docker's default of 10 s it would be killed halfway (T-F-40).
 - **`max_runtime`** is set where a handler is registered, per job type. The schema has no column for it, and it
   describes the code, not the job.
 - **Reaper:** one thread, every 5 s, up to 500 jobs per pass, and at once again after a full pass. A worker brings its
@@ -360,16 +362,31 @@ Three consequences for producers:
   retries after that job has finished, a new job is created. That's harmless for work worth a `dedupe_key`, which can be
   done again.
 
+**Replay.** `JobClient.replay(id)` puts a dead job back into the queue, ready at once. `attempts` goes on counting,
+because attempt numbers are unique per job and the history has to stay. So `max_attempts` moves up instead, and
+`attempts_before` marks where the new budget begins. The plan had no such mark, and two things went wrong without it:
+
+- It granted the *queue's* number of attempts. A job that was enqueued with one attempt, say because a payment must not
+  be repeated by itself, got twenty from a single replay. Now a job gets the number it was enqueued with, every time.
+- The backoff looked at all attempts since the job was created. After twenty of them the first hiccup of a replayed job
+  meant a wait of 34 to 68 minutes. Now the first failure after a replay is a first failure again: one to two seconds.
+
+A dead job doesn't hold its `dedupe_key`, so a newer job may have taken it. Then the unique index refuses the replay,
+and the caller gets a `DedupeKeyTakenException` with the id of that job. If it has ended by the time the client looks
+for it, the replay is simply tried again, five times at most, like an enqueue. Two replays of one job at the same moment
+are one replay: the second waits for the first and then finds a job that isn't dead.
+
 **The SQL lives in one file**, `statements.sql` in the core, each statement under a name and with named parameters.
 `SqlFile` reads it, `Query` runs one of them. The file is based on the plan's checked statements. Besides `finished_at`
-(rule 7) it changes nine things: a claim reads the lease length from the queue's row instead of being told; `enqueue`
+(rule 7) it changes ten things: a claim reads the lease length from the queue's row instead of being told; `enqueue`
 takes the caller's `max_attempts`; a delay is added to the database's clock instead of the caller's; `claim_keyed`
 respects a paused queue (the plan's version kept handing out keyed jobs); `metrics_depth` counts each status from its
 own partial index (the plan's version read every finished job, 86 ms for a million of them in the build sandbox); two
 nodes can purge at once without waiting for each other; `heartbeat` fails at once on a locked row instead of waiting;
-the claims, the heartbeat and the reaper lock rows with `FOR NO KEY UPDATE` instead of `FOR UPDATE` (T-F-39); and a job
-that is released at once keeps its `run_at`, and with it its place in the queue. The plan set it to now, so every deploy
-would have sent the jobs it interrupted, which are the long ones, to the end of the line.
+the claims, the heartbeat and the reaper lock rows with `FOR NO KEY UPDATE` instead of `FOR UPDATE` (T-F-39); a job that
+is released at once keeps its `run_at`, and with it its place in the queue. The plan set it to now, so every deploy
+would have sent the jobs it interrupted, which are the long ones, to the end of the line. And a replay counts from the
+job's own budget (see "Replay" above).
 
 **Keyed claims.** `claim_keyed` takes one job whose key has nothing running. Two workers can still pick two jobs of one
 key at the same moment; the unique index refuses the second with SQLSTATE `23505`, and that worker tries again, three

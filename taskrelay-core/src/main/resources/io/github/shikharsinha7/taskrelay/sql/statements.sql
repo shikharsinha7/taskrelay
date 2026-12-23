@@ -104,9 +104,10 @@ WHERE job_id = :id AND lease_token = :lease_token AND outcome IS NULL;
 
 -- name: fail
 -- Retry with backoff, or go dead when the attempts are used up or the handler said not to retry (:force_dead).
+-- The backoff counts from the last replay.
 UPDATE jobs SET
    status      = CASE WHEN :force_dead OR attempts >= max_attempts THEN 'dead' ELSE 'queued' END,
-   run_at      = CASE WHEN :force_dead OR attempts >= max_attempts THEN run_at ELSE now() + retry_delay(attempts) END,
+   run_at      = CASE WHEN :force_dead OR attempts >= max_attempts THEN run_at ELSE now() + retry_delay(attempts - attempts_before) END,
    finished_at = CASE WHEN :force_dead OR attempts >= max_attempts THEN now() END,
    last_error  = left(:error, 500),
    lease_token = NULL, lease_until = NULL, worker_id = NULL, updated_at = now()
@@ -128,7 +129,7 @@ WITH expired AS (
 ), reaped AS (
   UPDATE jobs j SET
      status      = CASE WHEN j.attempts >= j.max_attempts THEN 'dead' ELSE 'queued' END,
-     run_at      = CASE WHEN j.attempts >= j.max_attempts THEN j.run_at ELSE now() + retry_delay(j.attempts) END,
+     run_at      = CASE WHEN j.attempts >= j.max_attempts THEN j.run_at ELSE now() + retry_delay(j.attempts - j.attempts_before) END,
      finished_at = CASE WHEN j.attempts >= j.max_attempts THEN now() END,
      last_error  = 'lease expired (worker ' || j.worker_id || ' presumed dead)',
      lease_token = NULL, lease_until = NULL, worker_id = NULL, updated_at = now()
@@ -161,12 +162,24 @@ DELETE FROM job_attempts a USING released r WHERE a.job_id = r.id AND a.lease_to
 RETURNING a.job_id;
 
 -- name: replay_dead
--- A fresh budget for a dead job. attempts keeps counting, because attempt numbers are unique per job; max_attempts
--- moves up instead. Fails with 23505 if a newer job has taken this job's dedupe_key.
+-- A dead job starts over: ready at once, with as many attempts as it was enqueued with. attempts keeps counting, because
+-- attempt numbers are unique per job. max_attempts moves up instead, and attempts_before marks where the new budget begins.
+-- What made it dead stays in the history. Fails with 23505 if a newer job has taken this job's dedupe_key.
 UPDATE jobs SET status = 'queued', run_at = now(), finished_at = NULL, last_error = NULL, updated_at = now(),
-       max_attempts = attempts + (SELECT q.max_attempts FROM queues q WHERE q.name = jobs.queue)
+       max_attempts = attempts + (max_attempts - attempts_before), attempts_before = attempts
 WHERE id = :id AND status = 'dead'
 RETURNING id;
+
+-- name: find_status
+SELECT status FROM jobs WHERE id = :id;
+
+-- name: find_dedupe_key_holder
+-- What stands in the way of a replay: the queued or running job that has the dead job's dedupe_key now. Can find nothing,
+-- because that one may have ended in between.
+SELECT holder.id FROM jobs dead
+JOIN jobs holder ON holder.queue = dead.queue AND holder.dedupe_key = dead.dedupe_key
+                AND holder.status IN ('queued', 'running')
+WHERE dead.id = :id;
 
 -- name: purge_finished
 -- Delete old jobs, never dead ones. Attempts go with them; a cron slot stays and loses its link. SKIP LOCKED lets two

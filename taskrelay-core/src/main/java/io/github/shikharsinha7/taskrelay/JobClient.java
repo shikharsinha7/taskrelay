@@ -7,10 +7,10 @@ import java.sql.SQLException;
 import java.util.Optional;
 import javax.sql.DataSource;
 
-/** Puts jobs into a queue. One instance can be shared by all threads. */
+/** Puts jobs into a queue, and dead ones back into it. One instance can be shared by all threads. */
 public final class JobClient {
 
-    /** Losing the race in {@link #enqueue(Connection, JobSpec)} once is rare. Five times in a row means something else. */
+    /** Losing a race for a key once is rare. Five times in a row means something else. */
     private static final int MAX_TRIES = 5;
 
     private final DataSource dataSource;
@@ -88,5 +88,48 @@ public final class JobClient {
             }
         }
         return spec.dedupeKey() == null ? Optional.empty() : statements.findByDedupeKey(connection, spec);
+    }
+
+    /**
+     * Gives a dead job another chance: it's ready at once, with as many attempts as it was enqueued with. Its history stays,
+     * and the numbers of its attempts go on from there. Whatever killed it should be fixed first.
+     *
+     * @throws JobNotFoundException    if there is no such job
+     * @throws JobNotDeadException     if it isn't dead, for example because somebody else has just replayed it
+     * @throws DedupeKeyTakenException if a newer job with its dedupe key is waiting or running. The dead job stays as it is
+     */
+    public void replay(long jobId) throws SQLException {
+        try (Connection connection = dataSource.getConnection()) {
+            connection.setAutoCommit(true);
+            for (int tries = 0; tries < MAX_TRIES; tries++) {
+                if (tryToReplay(connection, jobId)) {
+                    return;
+                }
+            }
+        }
+        throw new IllegalStateException("job " + jobId + " could not be replayed " + MAX_TRIES + " times in a row");
+    }
+
+    /** False if what was in the way is gone by the time it's looked for. Then it's worth another try. */
+    private boolean tryToReplay(Connection connection, long jobId) throws SQLException {
+        try {
+            if (statements.replayDead(connection, jobId)) {
+                return true;
+            }
+        } catch (SQLException e) {
+            if (!"23505".equals(e.getSQLState())) {
+                throw e;
+            }
+            Optional<Long> holder = statements.findDedupeKeyHolder(connection, jobId);
+            if (holder.isPresent()) {
+                throw new DedupeKeyTakenException(jobId, holder.get());
+            }
+            return false; // it has ended just now, and its key is free
+        }
+        String status = statements.findStatus(connection, jobId).orElseThrow(() -> new JobNotFoundException(jobId));
+        if (!status.equals("dead")) {
+            throw new JobNotDeadException(jobId, status);
+        }
+        return false; // it has died just now
     }
 }

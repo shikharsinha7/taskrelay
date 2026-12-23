@@ -45,6 +45,8 @@ class ConstraintsTest {
             more attempts than allowed            | jobs_attempts_bounded  | attempts, max_attempts                   | 4, 3
             a negative number of attempts         | jobs_attempts_bounded  | attempts                                 | -1
             a budget of no attempts               | jobs_max_attempts_check | max_attempts                            | 0
+            more attempts before than in all      | jobs_budget_begins     | attempts, attempts_before                | 2, 3
+            a negative number of attempts before  | jobs_budget_begins     | attempts_before                          | -1
             succeeded without a finish time       | jobs_terminal_finished | status                                   | 'succeeded'
             dead without a finish time            | jobs_terminal_finished | status, last_error                       | 'dead', 'x'
             cancelled without a finish time       | jobs_terminal_finished | status                                   | 'cancelled'
@@ -106,6 +108,8 @@ class ConstraintsTest {
             queue.execute("UPDATE queues SET max_attempts = 1, lease_seconds = 1 WHERE name = ?", queue.name());
             queue.execute("UPDATE queues SET max_attempts = 100, lease_seconds = 3600 WHERE name = ?", queue.name());
             queue.execute("INSERT INTO jobs (queue, type, attempts, max_attempts) VALUES (?, 't', 3, 3)", queue.name());
+            queue.execute("INSERT INTO jobs (queue, type, attempts, attempts_before, max_attempts) VALUES (?, 't', 3, 3, 4)",
+                    queue.name());
             queue.execute("INSERT INTO jobs (queue, type, status, lease_token, lease_until, worker_id)"
                     + " VALUES (?, 't', 'running', gen_random_uuid(), now(), 'w')", queue.name());
             queue.execute("INSERT INTO jobs (queue, type, status, finished_at, last_error)"

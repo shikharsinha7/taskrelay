@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W3.2 (graceful shutdown)   Last updated: 2026-12-23
+Project: TaskRelay   Step: W3.3 (replaying dead jobs)   Last updated: 2026-12-23
 
 ## Checkpoint gates
 
@@ -35,8 +35,8 @@ Project: TaskRelay   Step: W3.2 (graceful shutdown)   Last updated: 2026-12-23
 | W3.0 | `ci: build the image from the Maven files the tests have downloaded` (not in the plan) | done |
 | W3.1 | `test(fencing): zombie worker is rejected and its transactional effect rolls back` | done |
 | W3.2 | `feat(worker): graceful shutdown releases unfinished jobs without burning attempts` | done |
-| W3.3 | `feat(dlq): replay dead jobs with a fresh budget and intact history` | next |
-| W3.4 | `test(invariants): verify queries plus corruption tests that prove they can fail` | |
+| W3.3 | `feat(dlq): replay dead jobs with a fresh budget and intact history` | done |
+| W3.4 | `test(invariants): verify queries plus corruption tests that prove they can fail` | next |
 | W4 | chaos, mutants, API, the Compose `SIGKILL` run; tag `v0.1-core` | |
 | W5 | priorities, pause, cancel, serialization keys | |
 | W6 | cron schedules, missed runs, daylight saving | |
@@ -106,13 +106,19 @@ Project: TaskRelay   Step: W3.2 (graceful shutdown)   Last updated: 2026-12-23
 | 2026-12-23 | Build sandbox | W3.2: `docker stop` on a Compose worker with 5 jobs of 5 s running, 20 in all | stopped after 3.2 s, when its jobs were done, exit code 143; 20 succeeded, 20 effects, 20 attempts |
 | 2026-12-23 | Build sandbox | W3.2: the same with a grace of 1 s | stopped after 1.2 s; its 5 jobs were queued again at once with 0 attempts, and the other worker did them. 20 succeeded, 20 effects, 20 attempts |
 | 2026-12-23 | Build sandbox | W3.2: the same with the default grace, and 5 handlers that hang in an `INSERT`, because another session has locked the table | stopped after 25.2 s, exit code 143 and not 137, so Docker never had to use `SIGKILL`. The 5 jobs stayed `running` until their leases ended and were then done by the other worker. 10 succeeded, 10 effects; 5 attempts `lease_expired`, 10 `succeeded` |
+| 2026-12-23 | Build sandbox | W3.3: the plan's `replay_dead` with a job that was enqueued with 1 attempt in a queue whose default is 20 | after the replay it had 20 attempts. A replay grants the job's own number now |
+| 2026-12-23 | Build sandbox | W3.3: the plan's `replay_dead` with a job that had used up 5 attempts, and one more failure after the replay | it had to wait 39.6 s instead of 1 to 2 s, because the backoff counted all six; after 20 attempts it would be 34 to 68 minutes. The backoff counts from the replay now (V3) |
+| 2026-12-23 | Build sandbox | W3.3: `./mvnw verify` in a clean folder with an empty Maven cache | 299 tests green (288 in the core, 11 in the app) |
+| 2026-12-23 | Build sandbox | W3.3: 25 mutants (the replay, the backoff after it, V3, the look-ups, the retries in `JobClient`) | 25 of 25 caught, one of them because the tests hang. One survived at first: any database error was taken for a taken key, and the caller would never have heard of the real one. `ReplayTest.anyOtherErrorIsPassedOnAtOnce` covers it |
+| 2026-12-23 | Build sandbox | W3.3: a job that halts its worker's JVM, three times (`PoisonPillTest`) | `dead` after its three attempts, each `lease_expired` with a worker of its own; replayed with a handler that is fixed, it succeeds |
+| 2026-12-23 | Build sandbox | W3.3: the new image on a database volume left by W2.5, with 51 jobs | V3 applied, PostgreSQL, the API and two workers healthy |
 
 ## This step
 
-Done:      A worker that is asked to stop claims nothing more, gives its handlers 20 s, interrupts the rest and puts their jobs
-           back without counting the attempt. A handler that ignores the interrupt keeps its job until the lease ends.
-           Compose waits 30 s before it kills a worker.
-Next:      W3.3, replaying dead jobs.
+Done:      `JobClient.replay` puts a dead job back into the queue with the number of attempts it was enqueued with, and its
+           backoff starts again. The history stays. If a newer job has its dedupe key, the caller learns which. A job that
+           kills its worker every time ends `dead`, tested with real processes.
+Next:      W3.4, the invariant queries, each with a test that makes it fail.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,

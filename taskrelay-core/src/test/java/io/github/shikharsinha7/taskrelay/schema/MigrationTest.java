@@ -12,7 +12,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /**
- * V1 applies cleanly and creates every table, index and trigger the design names. Whether each rule actually refuses
+ * The migrations apply cleanly and create every table, index and trigger the design names. Whether each rule actually refuses
  * bad data is tested one rule at a time in the other classes of this package. The indexes are listed here because
  * losing one breaks no other test: the queue would still be correct, only slow.
  */
@@ -33,11 +33,11 @@ class MigrationTest {
     }
 
     @Test
-    void versionOneIsAppliedAndNothingIsPending() {
+    void everyMigrationIsAppliedAndNothingIsPending() {
         var info = database.flyway().info();
 
-        assertThat(info.applied()).extracting(migration -> migration.getVersion().getVersion()).containsExactly("1");
-        assertThat(info.applied()[0].getState().isFailed()).isFalse();
+        assertThat(info.applied()).extracting(migration -> migration.getVersion().getVersion()).containsExactly("1", "3"); // 2 is the app's
+        assertThat(info.applied()).noneMatch(migration -> migration.getState().isFailed());
         assertThat(info.pending()).isEmpty();
     }
 

@@ -161,6 +161,21 @@ public final class Statements {
     public record ReapedJob(long id, String status) {
     }
 
+    /** Puts a dead job back into the queue with a new budget of attempts. False if there is no dead job with this id. */
+    public boolean replayDead(Connection connection, long jobId) throws SQLException {
+        return query("replay_dead", connection).set("id", jobId).first(row -> true).isPresent();
+    }
+
+    /** Empty if there is no such job. */
+    public Optional<String> findStatus(Connection connection, long jobId) throws SQLException {
+        return query("find_status", connection).set("id", jobId).first(row -> row.getString("status"));
+    }
+
+    /** The waiting or running job that has this dead job's dedupe key. */
+    public Optional<Long> findDedupeKeyHolder(Connection connection, long jobId) throws SQLException {
+        return query("find_dedupe_key_holder", connection).set("id", jobId).first(row -> row.getLong("id"));
+    }
+
     /** Every statement after the claim starts like this: the job, and the token that proves whose it is. */
     private Query owned(String statement, Connection connection, ClaimedJob job) {
         return query(statement, connection).set("id", job.id()).set("lease_token", job.leaseToken());

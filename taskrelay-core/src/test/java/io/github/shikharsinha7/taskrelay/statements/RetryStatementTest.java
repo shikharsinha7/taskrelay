@@ -165,6 +165,41 @@ class RetryStatementTest {
         assertThat(queue.attempts(id)).hasSize(4);
     }
 
+    /** One attempt can be a deliberate choice, say for a payment. Then a replay by hand must not turn into twenty by itself. */
+    @Test
+    void aReplayGrantsAsManyAttemptsAsTheJobWasEnqueuedWith() throws SQLException {
+        long id = queue.enqueue(Map.of("max_attempts", 1)); // the queue's own setting is 20
+        assertThat(queue.fail(queue.claimOne("w"), "down", false)).contains("dead");
+
+        for (int replays = 1; replays <= 3; replays++) {
+            replay(id);
+
+            assertThat(queue.job(id).number("max_attempts")).isEqualTo(replays + 1);
+            assertThat(queue.fail(queue.claimOne("w"), "still down", false)).as("after one more attempt").contains("dead");
+        }
+        assertThat(queue.attempts(id)).hasSize(4);
+    }
+
+    /** Counted from its first attempt ever, a job that is replayed after twenty would wait more than half an hour. */
+    @Test
+    void afterAReplayTheWaitsStartFromTheBeginning() throws SQLException {
+        long id = queue.enqueue(Map.of("max_attempts", 5));
+        for (int attempt = 1; attempt <= 5; attempt++) {
+            queue.makeReady(id);
+            queue.fail(queue.claimOne("w"), "down", false);
+        }
+        replay(id);
+
+        queue.fail(queue.claimOne("w"), "one more hiccup", false);
+        assertThat(waitOf(id)).as("the first failure").isBetween(Duration.ofSeconds(1), Duration.ofSeconds(2));
+
+        queue.makeReady(id);
+        queue.claimOne("w");
+        queue.expireLease(id);
+        queue.sql("reap").set("limit", 10).list(row -> row.getLong("id"));
+        assertThat(waitOf(id)).as("the second, a crash").isBetween(Duration.ofSeconds(2), Duration.ofSeconds(4));
+    }
+
     @Test
     void onlyADeadJobCanBeReplayed() throws SQLException {
         long id = queue.enqueue();
@@ -184,6 +219,37 @@ class RetryStatementTest {
 
         assertRefused(UNIQUE_VIOLATION, () -> replay(dead)).contains("jobs_dedupe_uq");
         assertThat(queue.status(dead)).isEqualTo("dead");
+    }
+
+    /** For the answer to somebody whose replay was refused. */
+    @Test
+    void whatStandsInTheWayOfAReplayCanBeLookedUp() throws SQLException {
+        long dead = queue.enqueue(Map.of("dedupe_key", "report-7"));
+        queue.fail(queue.claimOne("w"), "x", true);
+        assertThat(lookUp("find_status", dead)).containsExactly("dead");
+        assertThat(lookUp("find_status", -1)).isEmpty();
+        assertThat(lookUp("find_dedupe_key_holder", dead)).as("the key is free").isEmpty();
+
+        long newer = queue.enqueue(Map.of("dedupe_key", "report-7"));
+        assertThat(lookUp("find_dedupe_key_holder", dead)).as("waiting").containsExactly("" + newer);
+        Claim claim = queue.claimOne("w");
+        assertThat(lookUp("find_dedupe_key_holder", dead)).as("running").containsExactly("" + newer);
+        queue.complete(claim);
+        assertThat(lookUp("find_dedupe_key_holder", dead)).as("over").isEmpty();
+
+        try (TestQueue other = TestQueue.create(database)) {
+            other.enqueue(Map.of("dedupe_key", "report-7"));
+            assertThat(lookUp("find_dedupe_key_holder", dead)).as("the same key in another queue").isEmpty();
+        }
+    }
+
+    private List<String> lookUp(String statement, long id) throws SQLException {
+        return queue.sql(statement).set("id", id).list(row -> row.getString(1));
+    }
+
+    private Duration waitOf(long id) throws SQLException {
+        Row job = queue.job(id);
+        return Duration.between(job.time("updated_at"), job.time("run_at"));
     }
 
     private List<Long> release(Claim claim, int delaySeconds) throws SQLException {

@@ -14,7 +14,7 @@ import java.util.Objects;
  * @param priority         from -10 to 10, higher first
  * @param runAt            not before this moment, or null for "now". Not together with a delay
  * @param delay            not before this long after the job is created, measured by the database's clock
- * @param maxAttempts      1 to 100, or null for the queue's own setting
+ * @param maxAttempts      1 to 100, or null for the queue's own setting. A replay grants as many again
  * @param dedupeKey        at most one waiting or running job per key: "is this work already pending?"
  * @param enqueueKey       at most one job per key for as long as the job exists: "did this request already create a job?"
  * @param serializationKey at most one running job per key: "may this run right now?"

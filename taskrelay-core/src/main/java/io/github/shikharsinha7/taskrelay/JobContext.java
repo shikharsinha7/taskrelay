@@ -11,7 +11,7 @@ public interface JobContext {
     /** The JSON the job was enqueued with. PostgreSQL stores it as jsonb, so spaces and the order of keys may differ. */
     String payload();
 
-    /** 1 for the first. An attempt that ended with its worker's death counts too. */
+    /** 1 for the first. An attempt that ended with its worker's death counts too. After a replay the numbers go on. */
     int attempt();
 
     int maxAttempts();
