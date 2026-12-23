@@ -1,0 +1,74 @@
+package io.github.shikharsinha7.taskrelay.app;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.awaitility.Awaitility.await;
+
+import io.github.shikharsinha7.taskrelay.JobClient;
+import io.github.shikharsinha7.taskrelay.JobSpec;
+import io.github.shikharsinha7.taskrelay.background.Reaper;
+import io.github.shikharsinha7.taskrelay.support.TestDatabase;
+import io.github.shikharsinha7.taskrelay.worker.Worker;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.jdbc.core.simple.JdbcClient;
+
+/** The two roles of the one application, each started on a database that is still empty. */
+class QueueConfigurationTest {
+
+    private final TestDatabase database = TestDatabase.createEmpty();
+    private final JdbcClient jdbc = JdbcClient.create(database.dataSource());
+
+    @Test
+    void aWorkerRunsJobs() throws Exception {
+        try (ConfigurableApplicationContext app = start("--taskrelay.worker.enabled=true")) {
+            assertThat(app.getBeansOfType(Worker.class)).hasSize(1);
+            assertThat(app.getBeansOfType(Reaper.class)).as("the worker has its own").isEmpty();
+
+            long id = new JobClient(database.dataSource()).enqueue(JobSpec.of("effect").build()).jobId();
+
+            await().untilAsserted(() -> assertThat(status(id)).isEqualTo("succeeded"));
+            assertThat(jdbc.sql("SELECT job_id FROM effects").query(Long.class).list()).containsExactly(id);
+        }
+    }
+
+    @Test
+    void aProcessWithoutAWorkerRunsNoJobsButTakesBackLostOnes() throws Exception {
+        try (ConfigurableApplicationContext app = start("--taskrelay.reap-every=100ms")) {
+            assertThat(app.getBeansOfType(Worker.class)).isEmpty();
+            JobClient client = new JobClient(database.dataSource());
+            long waiting = client.enqueue(JobSpec.of("effect").build()).jobId();
+            long lost = client.enqueue(JobSpec.of("effect").build()).jobId();
+            jdbc.sql("""
+                    UPDATE jobs SET status = 'running', attempts = 1, lease_token = gen_random_uuid(), worker_id = 'gone',
+                           lease_until = now() - interval '1 second' WHERE id = ?""").param(lost).update();
+
+            await().untilAsserted(() -> assertThat(status(lost)).isEqualTo("queued"));
+
+            assertThat(status(waiting)).isEqualTo("queued");
+        }
+    }
+
+    @Test
+    void aWorkerWithTooFewConnectionsDoesNotStart() {
+        assertThatExceptionOfType(Exception.class)
+                .isThrownBy(() -> start("--taskrelay.worker.enabled=true", "--taskrelay.worker.slots=6"))
+                .havingRootCause()
+                .withMessageContaining("needs a pool of 10 connections")
+                .withMessageContaining("is 9");
+    }
+
+    private String status(long id) {
+        return jdbc.sql("SELECT status FROM jobs WHERE id = ?").param(id).query(String.class).single();
+    }
+
+    private ConfigurableApplicationContext start(String... settings) {
+        List<String> arguments = new ArrayList<>(List.of(settings));
+        arguments.addAll(List.of("--server.port=0", "--spring.datasource.url=" + database.url(),
+                "--spring.datasource.username=" + database.username(), "--spring.datasource.password=" + database.password()));
+        return new SpringApplicationBuilder(TaskRelayApplication.class).run(arguments.toArray(String[]::new));
+    }
+}

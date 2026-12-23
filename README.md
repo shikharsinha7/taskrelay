@@ -6,22 +6,37 @@ effect applied exactly once.
 
 [![ci](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml/badge.svg)](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml)
 
-**Status: under construction.** The first paragraph is the goal, not yet a result: today the database schema and the SQL
-of the queue are there, Java code can enqueue jobs, and an embedded worker claims and runs them. A failed job is retried
-with a growing delay, or ends dead. A job that loses its worker isn't picked up again yet. The queue is added one step
-at a time; [docs/STATUS.md](docs/STATUS.md) says where it is, and [docs/design.md](docs/design.md) is the design it
-follows. [docs/invariants.md](docs/invariants.md) lists what it guarantees, with the test behind each guarantee, and
+**Status: under construction.** The first paragraph is the goal, not yet a result. Today workers claim jobs, run them,
+keep their leases alive, retry failures and take over the jobs of a worker that died. The big run that kills workers at
+random, the REST API, cron and the metrics are still to come. The queue is added one step at a time;
+[docs/STATUS.md](docs/STATUS.md) says where it is, and [docs/design.md](docs/design.md) is the design it follows.
+[docs/invariants.md](docs/invariants.md) lists what it guarantees, with the test behind each guarantee, and
 [docs/failure-modes.md](docs/failure-modes.md) what can go wrong and what happens then.
 
 ## Run it
 
-Needs Docker.
+Needs Docker. This starts PostgreSQL, the API and two workers:
 
 ```
-docker compose up --build
+docker compose up --build -d --wait
 ```
 
-Then `http://localhost:8080/actuator/health` should answer with `"status":"UP"`.
+There is no HTTP endpoint for jobs yet, so they go in through SQL. Here are 20 jobs of five seconds each. Kill a worker
+while it's busy with some of them:
+
+```
+docker compose exec postgres psql -U relay_owner -d taskrelay -c \
+  "INSERT INTO jobs (queue, type) SELECT 'default', 'effect_slow' FROM generate_series(1, 20)"
+docker kill -s SIGKILL taskrelay-worker-1
+```
+
+Its jobs stay `running` until their leases end, 30 seconds at most. Then they go back to the queue, and the other worker
+does them. The history shows both attempts:
+
+```
+docker compose exec postgres psql -U relay_owner -d taskrelay -c \
+  "SELECT job_id, attempt_no, worker_id, outcome FROM job_attempts ORDER BY job_id, attempt_no"
+```
 
 ## Run the tests
 

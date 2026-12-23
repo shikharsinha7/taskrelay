@@ -16,6 +16,8 @@ import org.junit.jupiter.api.AutoClose;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * The reaper's statement: what happens to jobs whose worker went silent. It works on the whole table, not on one queue,
@@ -137,6 +139,35 @@ class ReapStatementTest {
     }
 
     /** With the plan's backoff formula, 2^attempts overflowed here and this one job blocked the reaper for all. */
+    /**
+     * A worker froze while its handler's transaction was open, and the handler had written a row with a foreign key to its
+     * job. Such a transaction locks the job's row against deletion. That must hide the job neither from the reaper nor from
+     * the next worker, or it would be stuck for as long as the frozen worker stays connected.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aFrozenHandlersForeignKeyDoesNotHideItsJob(boolean keyed) throws SQLException {
+        long id = keyed ? queue.enqueue(Map.of("serialization_key", "a")) : queue.enqueue();
+        claimAny(keyed, "frozen-worker");
+        queue.expireLease(id);
+        queue.execute("CREATE TABLE IF NOT EXISTS receipts (job_id BIGINT REFERENCES jobs (id))");
+        try (Connection frozen = queue.connect()) {
+            frozen.setAutoCommit(false);
+            TestQueue.execute(frozen, "INSERT INTO receipts VALUES (?)", id);
+
+            assertThat(reap(100)).containsExactly(id + " queued");
+            queue.makeReady(id);
+            assertThat(claimAny(keyed, "next-worker")).isEqualTo(id);
+
+            frozen.rollback();
+        }
+        queue.execute("DROP TABLE receipts");
+    }
+
+    private long claimAny(boolean keyed, String worker) throws SQLException {
+        return keyed ? queue.claimKeyed(worker).orElseThrow().id() : queue.claimOne(worker).id();
+    }
+
     @Test
     void aJobWithAnAbsurdNumberOfAttemptsDoesNotStopTheReaper() throws SQLException {
         long absurd = queue.enqueue(Map.of("max_attempts", 10_000));

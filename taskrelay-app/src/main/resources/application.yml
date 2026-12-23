@@ -16,6 +16,13 @@ spring:
     # V1 (the queue) comes from taskrelay-core's jar, V2 (the demo tables) from this module.
     locations: classpath:db/migration
 
+taskrelay:
+  reap-every: 5s
+  worker:
+    enabled: false      # true: this process runs jobs. In Compose: TASKRELAY_WORKER_ENABLED
+    queues: default
+    slots: 5            # the pool above needs four connections more than this; a worker with too few doesn't start
+
 management:
   endpoints:
     web:

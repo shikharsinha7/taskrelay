@@ -148,6 +148,16 @@ public final class Statements {
                 .first(row -> true).isPresent();
     }
 
+    /** Takes back up to {@code limit} jobs whose lease has run out, whoever had them, the longest expired first. */
+    public List<ReapedJob> reap(Connection connection, int limit) throws SQLException {
+        return query("reap", connection).set("limit", limit)
+                .list(row -> new ReapedJob(row.getLong("id"), row.getString("status")));
+    }
+
+    /** @param status "queued" or "dead" */
+    public record ReapedJob(long id, String status) {
+    }
+
     /** Every statement after the claim starts like this: the job, and the token that proves whose it is. */
     private Query owned(String statement, Connection connection, ClaimedJob job) {
         return query(statement, connection).set("id", job.id()).set("lease_token", job.leaseToken());

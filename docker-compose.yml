@@ -1,7 +1,29 @@
 # docker-compose.yml
-# `docker compose up --build` starts PostgreSQL 16 and the API. Worker containers, Prometheus and Grafana join later.
+# `docker compose up --build` starts PostgreSQL 16, the API and two workers. Prometheus and Grafana join later.
 # Passwords here are for a local machine only.
 name: taskrelay
+
+# The API and the workers are the same image with different settings.
+x-app: &app
+  image: taskrelay:local
+  healthcheck:
+    # The JRE image has no curl, so bash opens the connection itself.
+    test:
+      - CMD
+      - bash
+      - -c
+      - >-
+        exec 3<>/dev/tcp/localhost/8080 &&
+        printf 'GET /actuator/health HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 && grep -q '"status":"UP"' <&3
+    interval: 5s
+    timeout: 3s
+    retries: 20
+    start_period: 20s
+
+x-app-environment: &app-environment
+  SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/taskrelay
+  SPRING_DATASOURCE_USERNAME: relay_owner
+  SPRING_DATASOURCE_PASSWORD: relay_owner_pw
 
 services:
   postgres:
@@ -27,30 +49,28 @@ services:
     cpus: 2.0
 
   api:
+    <<: *app
     build: .
     depends_on:
       postgres: { condition: service_healthy }
     environment:
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/taskrelay
-      SPRING_DATASOURCE_USERNAME: relay_owner
-      SPRING_DATASOURCE_PASSWORD: relay_owner_pw
+      <<: *app-environment
       JAVA_TOOL_OPTIONS: "-Xmx256m"
     ports: ["8080:8080"]
-    healthcheck:
-      # Workers will wait for this: the API runs the migrations, so once it's healthy the tables exist. The JRE image
-      # has no curl, so bash opens the connection itself.
-      test:
-        - CMD
-        - bash
-        - -c
-        - >-
-          exec 3<>/dev/tcp/localhost/8080 &&
-          printf 'GET /actuator/health HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 && grep -q '"status":"UP"' <&3
-      interval: 5s
-      timeout: 3s
-      retries: 20
-      start_period: 20s
     mem_limit: 384m
+
+  worker:
+    <<: *app
+    pull_policy: never                    # the image is the one the api service builds
+    depends_on:
+      api: { condition: service_healthy } # the API runs the migrations, so now the tables exist
+    environment:
+      <<: *app-environment
+      TASKRELAY_WORKER_ENABLED: "true"
+      JAVA_TOOL_OPTIONS: "-Xmx192m"
+    deploy:
+      replicas: 2
+    mem_limit: 320m
 
 volumes:
   pgdata:

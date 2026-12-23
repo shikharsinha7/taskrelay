@@ -24,7 +24,8 @@ SELECT id FROM jobs WHERE queue = :queue AND dedupe_key = :dedupe_key AND status
 
 -- name: claim_batch
 -- Claim up to :batch ready jobs that have NO serialization key. One statement, one short transaction.
--- FOR UPDATE SKIP LOCKED: workers claiming at the same moment take different rows instead of waiting for each other.
+-- SKIP LOCKED: workers claiming at the same moment take different rows instead of waiting for each other.
+-- NO KEY: see "reap".
 -- The lease length comes from the queue's row, so there is one place to change it and no copy to go stale. A paused
 -- queue has no settings here, and so nothing to claim.
 WITH settings AS (
@@ -35,7 +36,7 @@ WITH settings AS (
     AND EXISTS (SELECT 1 FROM settings)
   ORDER BY priority DESC, run_at, id
   LIMIT :batch
-  FOR UPDATE SKIP LOCKED
+  FOR NO KEY UPDATE SKIP LOCKED
 ), claimed AS (
   UPDATE jobs j
      SET status = 'running', attempts = j.attempts + 1, lease_token = gen_random_uuid(),
@@ -65,7 +66,7 @@ WITH settings AS (
                       AND r.serialization_key = j.serialization_key AND r.status = 'running')
   ORDER BY j.priority DESC, j.run_at, j.id
   LIMIT 1
-  FOR UPDATE OF j SKIP LOCKED
+  FOR NO KEY UPDATE OF j SKIP LOCKED
 ), claimed AS (
   UPDATE jobs j
      SET status = 'running', attempts = j.attempts + 1, lease_token = gen_random_uuid(),
@@ -82,8 +83,7 @@ SELECT id, type, payload, attempts, max_attempts, lease_token, lease_seconds FRO
 -- name: heartbeat
 -- Extend the lease. No row back: the lease is lost, so stop the handler and don't commit its effects.
 -- NOWAIT: if somebody has the row locked, this fails at once (55P03) and is tried again soon. One thread sends the
--- heartbeats of all jobs, so it must not wait for one of them. NO KEY: the lock an UPDATE like this takes anyway. A plain
--- FOR UPDATE would collide with a handler's open transaction that has a foreign key to its own job.
+-- heartbeats of all jobs, so it must not wait for one of them. NO KEY: see "reap".
 UPDATE jobs SET lease_until = now() + make_interval(secs => :lease_seconds), updated_at = now()
 WHERE id = (SELECT id FROM jobs WHERE id = :id AND lease_token = :lease_token AND status = 'running'
             FOR NO KEY UPDATE NOWAIT)
@@ -117,11 +117,14 @@ RETURNING status;
 -- Take back jobs whose lease ran out: requeue them, or mark them dead. The lost attempt was counted at the claim, so a
 -- job that kills its worker every time runs out of attempts like any other.
 -- SKIP LOCKED leaves alone a job whose own transaction is completing it at this moment.
+-- FOR NO KEY UPDATE is the lock an UPDATE like this takes anyway. The usual FOR UPDATE also collides with foreign keys: if a
+-- handler has inserted a row that references its job, and its worker froze with that transaction open, the job would look
+-- locked and be stepped over for as long as the frozen worker stays connected.
 WITH expired AS (
   SELECT id, lease_token FROM jobs
   WHERE status = 'running' AND lease_until < now()
   ORDER BY lease_until LIMIT :limit
-  FOR UPDATE SKIP LOCKED
+  FOR NO KEY UPDATE SKIP LOCKED
 ), reaped AS (
   UPDATE jobs j SET
      status      = CASE WHEN j.attempts >= j.max_attempts THEN 'dead' ELSE 'queued' END,

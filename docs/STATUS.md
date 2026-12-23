@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W2.4 (retries)   Last updated: 2026-12-22
+Project: TaskRelay   Step: W2.5 (reaper, and workers in the app)   Last updated: 2026-12-22
 
 ## Checkpoint gates
 
@@ -31,8 +31,11 @@ Project: TaskRelay   Step: W2.4 (retries)   Last updated: 2026-12-22
 | W2.2 | `feat(worker): heartbeat with lease-loss interruption and self-fencing` | done |
 | W2.3 | `feat(worker): fenced completion for plain and transactional handlers` | done |
 | W2.4 | `feat(retry): equal-jitter backoff, dead state and permanent failures` | done |
-| W2.5 | `feat(reaper): requeue expired leases and count the crashed attempt` | next |
-| W3 | zombie, graceful shutdown, dead-letter replay, invariant queries | |
+| W2.5 | `feat(reaper): requeue expired leases and count the crashed attempt` | done |
+| W3.1 | `test(fencing): zombie worker is rejected and its transactional effect rolls back` | next |
+| W3.2 | `feat(worker): graceful shutdown releases unfinished jobs without burning attempts` | |
+| W3.3 | `feat(dlq): replay dead jobs with a fresh budget and intact history` | |
+| W3.4 | `test(invariants): verify queries plus corruption tests that prove they can fail` | |
 | W4 | chaos, mutants, API, the Compose `SIGKILL` run; tag `v0.1-core` | |
 | W5 | priorities, pause, cancel, serialization keys | |
 | W6 | cron schedules, missed runs, daylight saving | |
@@ -84,12 +87,19 @@ Project: TaskRelay   Step: W2.4 (retries)   Last updated: 2026-12-22
 | 2026-12-22 | Build sandbox | W2.3: 33 mutants (the completion and its order, the zombie, the heartbeat list, the transaction guard, starting and closing the worker) | 33 of 33 caught. Two survived at first: nothing checked that a plain job and its attempt end in one transaction, or that heartbeats go on while a closing worker waits for its last job |
 | 2026-12-22 | Build sandbox | W2.4: `./mvnw verify` in a clean folder with an empty Maven cache | 255 tests green (248 in the core, 7 in the app) |
 | 2026-12-22 | Build sandbox | W2.4: 17 mutants (the retry statement, the attempt's record, permanent failures, a zombie that fails, errors PostgreSQL can't store) | 17 of 17 caught. One survived at first: a handler that catches an `InterruptedException`, sets the flag again and throws and finds the pool empty would keep its failure from being written down if the flag weren't cleared first. The code was right, but no test said so |
+| 2026-12-22 | Build sandbox | W2.5: the plan's reaper and claim, with a handler's open transaction that has a foreign key to its job | both step over the job (`FOR UPDATE` collides with the foreign key's lock), so it stays stuck until that transaction ends. With `FOR NO KEY UPDATE` it is taken back and claimed |
+| 2026-12-22 | Build sandbox | W2.5: `./mvnw verify` in a clean folder with an empty Maven cache | 264 tests green (254 in the core, 10 in the app) |
+| 2026-12-22 | Build sandbox | W2.5: 81 statement mutants, three of them new (`FOR UPDATE` in the claims and the reaper), and 8 mutants of the reaper and its place in the worker | 78 of 81 caught; the 3 survivors are those of step P4. 8 of 8 caught. One survived at first, because the test looked too soon after closing the reaper |
+| 2026-12-22 | Build sandbox | W2.5: `docker compose up --build -d --wait` without an image or a volume | PostgreSQL, the API and two workers healthy |
+| 2026-12-22 | Build sandbox | W2.5: 30 jobs of 5 s, a lease of 5 s; one worker killed with `SIGKILL` and the other paused for 14 s, both with 5 jobs running | 30 succeeded, 30 effects for 30 different jobs. The history: 5 attempts `lease_expired` (the killed worker), 5 `fenced` (the paused one), 30 `succeeded` |
+| 2026-12-22 | Build sandbox | W2.5: 30 jobs of 5 s, a lease of 3 s; PostgreSQL paused for 12 s with 10 jobs running | the workers gave their jobs up 3 s after the last answer; in the end 30 succeeded, 30 effects for 30 different jobs, 1 attempt `fenced` |
 
 ## This step
 
-Done:      `JobRunner` writes failures down: the job is retried with a backoff, or is dead after its last attempt.
-           `PermanentFailure` skips the retries. If the answer to a commit is lost, the next write settles what happened.
-Next:      W2.5, the reaper: jobs whose worker is gone go back to the queue. Then the app can start workers.
+Done:      `Reaper` takes back the jobs of workers that went silent. A worker runs one, and so does the API. The app can be a
+           worker now (`taskrelay.worker.enabled`), and Compose starts two. Week 2 is finished.
+Next:      Week 3: W3.1, a whole worker as the zombie; then the graceful shutdown, replaying dead jobs, and the invariant
+           queries.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,

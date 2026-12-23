@@ -3,9 +3,11 @@ package io.github.shikharsinha7.taskrelay.worker;
 import io.github.shikharsinha7.taskrelay.JobHandler;
 import io.github.shikharsinha7.taskrelay.TransactionalJobHandler;
 import io.github.shikharsinha7.taskrelay.background.Loop;
+import io.github.shikharsinha7.taskrelay.background.Reaper;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,8 +26,9 @@ import org.slf4j.LoggerFactory;
  *         .start();
  * }</pre>
  *
- * <p>The data source should be a pool with at least {@code slots + 4} connections. With fewer, handlers can hold all of
- * them while a heartbeat waits, and healthy jobs lose their leases.
+ * <p>The data source should be a pool with at least {@code slots + 4} connections: one for each slot, the poller, the
+ * heartbeater, the reaper and, later, the cron scheduler. With fewer, handlers can hold all of them while a heartbeat waits,
+ * and healthy jobs lose their leases.
  */
 public final class Worker implements AutoCloseable {
 
@@ -34,6 +37,7 @@ public final class Worker implements AutoCloseable {
     private final String id;
     private final SlotPool slots;
     private final Heartbeater heartbeater;
+    private final Reaper reaper;
     private final Loop poller;
 
     private Worker(Builder builder) {
@@ -43,6 +47,7 @@ public final class Worker implements AutoCloseable {
         JobRunner runner = new JobRunner(builder.database, heartbeater, builder.plain, builder.transactional);
         Poller polling = new Poller(new Claimer(builder.database, id, builder.queues), slots, runner::run);
         heartbeater.start();
+        this.reaper = Reaper.start(builder.database, builder.reaperInterval);
         this.poller = Loop.start("poller", polling::poll);
         log.info("worker {} started: queues {}, {} slots", id, builder.queues, builder.slots);
     }
@@ -61,7 +66,8 @@ public final class Worker implements AutoCloseable {
     public void close() {
         poller.close();
         slots.close();
-        heartbeater.close(); // last: the jobs that are still running need it
+        heartbeater.close(); // not earlier: the jobs that were still running needed it
+        reaper.close();
         log.info("worker {} stopped", id);
     }
 
@@ -73,6 +79,7 @@ public final class Worker implements AutoCloseable {
         private String id = newId();
         private List<String> queues = List.of("default");
         private int slots = 5;
+        private Duration reaperInterval = Reaper.DEFAULT_INTERVAL;
 
         /** For tests that need a database access of their own. */
         Builder(QueueDatabase database) {
@@ -92,6 +99,12 @@ public final class Worker implements AutoCloseable {
         /** How many jobs run at the same time. */
         public Builder slots(int slots) {
             this.slots = slots;
+            return this;
+        }
+
+        /** How often it looks for jobs, of any queue, whose worker went silent. */
+        public Builder reapEvery(Duration interval) {
+            this.reaperInterval = interval;
             return this;
         }
 

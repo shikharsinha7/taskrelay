@@ -11,6 +11,7 @@ import io.github.shikharsinha7.taskrelay.support.TestDatabase;
 import io.github.shikharsinha7.taskrelay.support.TestQueue;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -43,13 +44,13 @@ class WorkerTest {
         }
     }
 
-    /** What the worker of this step needs: one connection for each slot, the poller and the heartbeater. */
+    /** Exactly what it needs so far: a connection for each slot, the poller, the heartbeater and the reaper. */
     @BeforeEach
     void newQueue() throws SQLException {
         queue = TestQueue.create(database);
         HikariConfig config = new HikariConfig();
         config.setDataSource(database.dataSource());
-        config.setMaximumPoolSize(SLOTS + 2);
+        config.setMaximumPoolSize(SLOTS + 3);
         config.setConnectionTimeout(1000);
         pool = new HikariDataSource(config);
     }
@@ -107,7 +108,7 @@ class WorkerTest {
 
     /**
      * Every slot is inside a transaction that holds a connection for three leases. The heartbeater needs one connection of
-     * its own to keep the leases alive, and the pool has it. The test looks for expired leases as a reaper would.
+     * its own to keep the leases alive, and the pool has it. The worker's own reaper is looking for a lease to end.
      */
     @Test
     void busyHandlersDoNotStarveTheHeartbeats() throws Exception {
@@ -118,7 +119,7 @@ class WorkerTest {
         CountDownLatch started = new CountDownLatch(SLOTS);
         AtomicBoolean interrupted = new AtomicBoolean();
 
-        try (Worker _ = builder().transactionalHandler("test", (job, transaction) -> {
+        try (Worker _ = builder().reapEvery(Duration.ofMillis(50)).transactionalHandler("test", (job, transaction) -> {
             TestQueue.execute(transaction, "INSERT INTO effects VALUES (?)", job.jobId());
             started.countDown();
             try {
@@ -128,14 +129,36 @@ class WorkerTest {
             }
         }).start()) {
             started.await();
-            while (jobs("running") > 0) {
-                assertThat(queue.rows("SELECT id FROM jobs WHERE status = 'running' AND lease_until < now()")).isEmpty();
-                Thread.sleep(50);
-            }
         }
 
         assertThat(jobs("succeeded")).isEqualTo(SLOTS);
+        assertThat(queue.row("SELECT max(attempts) AS n FROM jobs WHERE queue = ?", queue.name()).number("n")).isEqualTo(1);
         assertThat(interrupted).isFalse();
+    }
+
+    /**
+     * As after a kill -9: a worker has claimed two jobs and is never heard of again. This one takes them over. For the
+     * second job it was the last attempt, and it counted.
+     */
+    @Test
+    void theJobsOfAWorkerThatVanishedAreTakenOver() throws SQLException {
+        queue.setLeaseSeconds(1);
+        long id = queue.enqueue();
+        long lastAttempt = queue.enqueue(Map.of("max_attempts", 1));
+        assertThat(queue.claim("vanished", 2)).hasSize(2);
+
+        try (Worker _ = builder().reapEvery(Duration.ofMillis(100)).transactionalHandler("test", (job, transaction) ->
+                TestQueue.execute(transaction, "INSERT INTO effects VALUES (?)", job.jobId())).start()) {
+            await().untilAsserted(() -> assertThat(queue.status(id)).isEqualTo("succeeded")); // a lease and a backoff later
+        }
+
+        assertThat(queue.attempts(id)).extracting(attempt -> attempt.text("outcome"))
+                .containsExactly("lease_expired", "succeeded");
+        assertThat(queue.attempts(id).getFirst().text("worker_id")).isEqualTo("vanished");
+        assertThat(queue.status(lastAttempt)).isEqualTo("dead");
+        assertThat(queue.job(lastAttempt).text("last_error")).isEqualTo("lease expired (worker vanished presumed dead)");
+        assertThat(queue.row("SELECT count(*) AS n FROM effects WHERE job_id IN (?, ?)", id, lastAttempt).number("n"))
+                .isEqualTo(1);
     }
 
     @Test
@@ -148,7 +171,7 @@ class WorkerTest {
         try (Worker _ = builder().slots(1).handler("test", job -> { }).handler("slow", job -> {
             started.countDown();
             try {
-                new CountDownLatch(1).await();
+                Thread.sleep(20_000);
             } catch (InterruptedException e) {
                 assertThat(job.isLeaseLost()).isTrue();
                 interrupted.countDown();

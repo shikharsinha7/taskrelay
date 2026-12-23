@@ -100,7 +100,7 @@ final class Heartbeater implements AutoCloseable {
     Duration watch() {
         for (RunningJob job : jobs) {
             if (job.isOverdue(clock.getAsLong())) {
-                log.warn("no heartbeat for {} has got through for {}, giving it up", job, job.claim().lease());
+                log.warn("no heartbeat for {} got through for {} s, giving it up", job, job.claim().lease().toSeconds());
                 job.loseLease("no heartbeat got through for " + job.claim().lease().toSeconds() + " s");
             }
         }

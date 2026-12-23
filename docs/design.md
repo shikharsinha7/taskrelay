@@ -169,6 +169,7 @@ plan; the rest came up while writing this document.
 | T-F-36 | Two producers hold transactions open and enqueue the same keys in opposite orders | A deadlock. PostgreSQL ends one of them with `40P01`; its transaction rolls back, job and business data together, and the producer retries it | Errors at the producer |
 | T-F-37 | One of the queue's own statements waits too long: behind a lock on the whole table, or for an answer that got lost | After 5 s PostgreSQL is asked to cancel it; if the network is silent too, the driver gives the connection up. A handler's own SQL has no limit | Errors in the worker's log |
 | T-F-38 | A transactional handler commits by itself, or asks for a stricter isolation level | Refused. A commit of its own would survive a rejected completion; in REPEATABLE READ the completion fails once a heartbeat has changed the job's row | The job fails with `UnsupportedOperationException` |
+| T-F-39 | A worker freezes with its handler's transaction open, and that transaction has a foreign key to its job | The reaper and the claim take `FOR NO KEY UPDATE`, which goes together with a foreign key's lock. `FOR UPDATE` would step over the job for as long as the frozen worker stays connected | Expired running jobs |
 
 ## 6. API
 
@@ -235,7 +236,7 @@ if the caller's transaction commits. This is the main reason to keep a queue in 
 ```
 enqueue    INSERT ... ON CONFLICT DO NOTHING RETURNING id           the caller's transaction, or one of its own
 claim      one statement, one short transaction:
-             pick up to <free slots> ready jobs, FOR UPDATE SKIP LOCKED
+             pick up to <free slots> ready jobs, FOR NO KEY UPDATE SKIP LOCKED
              status = running, attempts + 1, new lease_token, lease_until = now() + the queue's lease
              insert the attempt row
 run        the handler, on a slot thread. No transaction is held for the claim
@@ -244,7 +245,7 @@ complete   transactional handler: BEGIN; the handler's SQL; complete (fenced); c
              0 rows from complete: ROLLBACK, and the effect goes with it
            plain handler: the effect has happened; then complete (fenced) and close the attempt, in one transaction
 fail       fail (fenced) and close the attempt, in one transaction: back to queued with backoff, or dead
-reap       every 5 s on every node: running jobs with lease_until < now(), FOR UPDATE SKIP LOCKED
+reap       every 5 s on every node: running jobs with lease_until < now(), FOR NO KEY UPDATE SKIP LOCKED
              close the attempt as lease_expired; back to queued with backoff, or dead
 ```
 
@@ -273,9 +274,9 @@ reap       every 5 s on every node: running jobs with lease_until < now(), FOR U
 11. **READ COMMITTED everywhere, and no session state.** No session-level advisory locks and no `LISTEN`, so a
     transaction-pooling proxy such as PgBouncer can sit in between.
 
-**What the token protects, and what it doesn't.** On `heartbeat` it's how a zombie finds out. On `fail` it stops a zombie
-from requeuing or killing a job someone else is running. On `complete` it makes the late write lose instead of win. It
-protects the queue's own rows and, through the shared transaction, a transactional handler's effect. It protects
+**What the token protects, and what it doesn't.** On `heartbeat` it's how a zombie finds out. On `fail` it stops a
+zombie from requeuing or killing a job someone else is running. On `complete` it makes the late write lose instead of
+win. It protects the queue's own rows and, through the shared transaction, a transactional handler's effect. It protects
 nothing outside the database.
 
 **The three kinds of handler**
@@ -286,22 +287,22 @@ nothing outside the database.
 | Plain | At-least-once | A crash or a stall between the effect and `complete` runs it again |
 | Plain and idempotent | Effectively once | The effect can happen twice and count once: `ON CONFLICT DO NOTHING`, or a key the receiver honours |
 
-The runner spells out the transactional case in `JobRunner.runTransactional`: begin, the handler, off the heartbeat list,
-`complete`, close the attempt, commit; or roll everything back. The connection the handler gets can do everything except end
-the transaction or change its isolation level (T-F-38). For a transactional handler the runner holds one connection from
-beginning to end. For a plain one it holds none while the handler runs.
+The runner spells out the transactional case in `JobRunner.runTransactional`: begin, the handler, off the heartbeat
+list, `complete`, close the attempt, commit; or roll everything back. The connection the handler gets can do everything
+except end the transaction or change its isolation level (T-F-38). For a transactional handler the runner holds one
+connection from beginning to end. For a plain one it holds none while the handler runs.
 
 **The worker process**
 
-- **Failures:** the error goes into `last_error` and the attempt, cut to 500 characters; the stack trace goes to the log.
-  If the commit of a completion fails, nobody can tell whether it arrived. The runner then records a failure as usual. If
-  the job was completed, that statement matches nothing, because a completed job has no token; if it wasn't, the job is
-  retried. If the database can't be reached for that either, the job waits until its lease ends.
-- **Loops:** the poller and everything else that repeats is a `Loop`: one step, run over and over on a thread of its own.
-  Nothing a step throws ends it. A poller that died of one bad moment would leave a process that looks healthy and does
-  nothing.
-- **Slots:** a fixed pool of handler threads (5 by default), without a waiting line. Any exception from a handler means retry;
-  `PermanentFailure` means `dead`; an unknown type is given back for 30 s.
+- **Failures:** the error goes into `last_error` and the attempt, cut to 500 characters; the stack trace goes to the
+  log. If the commit of a completion fails, nobody can tell whether it arrived. The runner then records a failure as
+  usual. If the job was completed, that statement matches nothing, because a completed job has no token; if it wasn't,
+  the job is retried. If the database can't be reached for that either, the job waits until its lease ends.
+- **Loops:** the poller and everything else that repeats is a `Loop`: one step, run over and over on a thread of its
+  own. Nothing a step throws ends it. A poller that died of one bad moment would leave a process that looks healthy and
+  does nothing.
+- **Slots:** a fixed pool of handler threads (5 by default), without a waiting line. Any exception from a handler means
+  retry; `PermanentFailure` means `dead`; an unknown type is given back for 30 s.
 - **Poller:** one thread. It claims for the free slots, then polls again at once if it filled them all, otherwise after
   250 ms ± 20%, growing to 1 s while idle. Jobs with and without a serialization key are claimed by separate statements,
   because each has its own index; the two kinds take turns to go first, so neither can starve the other. Priority
@@ -310,24 +311,29 @@ beginning to end. For a plain one it holds none while the handler runs.
   fall into step with the two kinds, and one queue's keyed jobs would never come first. If the database fails after some
   jobs of a round were claimed, those are run: dropping them would leave them stuck until their leases end.
 - **Heartbeater:** one thread, separate from the handlers so that a busy pool can't starve it. A heartbeat that fails is
-  tried again after a tenth of the lease. A job leaves its list before `complete` runs (T-F-29). Because one thread serves
-  all jobs, no heartbeat waits for a row lock: the statement takes the lock with `NOWAIT` and is tried again soon. (The
-  plan had a `lock_timeout` of 200 ms, which is a session setting or a transaction around every heartbeat.)
+  tried again after a tenth of the lease. A job leaves its list before `complete` runs (T-F-29). Because one thread
+  serves all jobs, no heartbeat waits for a row lock: the statement takes the lock with `NOWAIT` and is tried again
+  soon. (The plan had a `lock_timeout` of 200 ms, which is a session setting or a transaction around every heartbeat.)
 - **Self-fencing:** for each job the worker keeps a deadline: the monotonic time just before it sent the last claim or
   heartbeat that succeeded, plus the lease. Past it, the reaper may have acted, so the handler is interrupted. This
-  saves wasted work; correctness rests on the token (T-F-32). A second thread watches the deadlines and never touches the
-  database. The plan had one thread for both, but if the network goes silent that thread is stuck in a heartbeat at the
-  very moment it should notice.
-- **Limits on the queue's own statements** (T-F-37): 5 s, then PostgreSQL is asked to cancel; if the network is silent as
-  well, the driver gives up the connection after 10 to 15 s. Both are needed. If the worker only stopped listening, a
-  claim held up by a lock would go through later and take jobs for nobody. If it only asked for the cancellation, one lost
-  answer could block the poller for good. With the default lease of 30 s, a heartbeat still gets through in time after a
-  connection that died. A handler's own SQL has no limit.
+  saves wasted work; correctness rests on the token (T-F-32). A second thread watches the deadlines and never touches
+  the database. The plan had one thread for both, but if the network goes silent that thread is stuck in a heartbeat at
+  the very moment it should notice.
+- **Limits on the queue's own statements** (T-F-37): 5 s, then PostgreSQL is asked to cancel; if the network is silent
+  as well, the driver gives up the connection after 10 to 15 s. Both are needed. If the worker only stopped listening, a
+  claim held up by a lock would go through later and take jobs for nobody. If it only asked for the cancellation, one
+  lost answer could block the poller for good. With the default lease of 30 s, a heartbeat still gets through in time
+  after a connection that died. A handler's own SQL has no limit.
 - **Shutdown (SIGTERM):** stop polling, give handlers 20 s, interrupt the rest. A handler that stopped has its job
   released with its attempt given back. One that didn't keeps its lease until it expires.
 - **`max_runtime`** is set where a handler is registered, per job type. The schema has no column for it, and it
   describes the code, not the job.
-- **Connections:** handler threads + 4 (poller, heartbeater, reaper, scheduler). The runner never holds two at once.
+- **Reaper:** one thread, every 5 s, up to 500 jobs per pass, and at once again after a full pass. A worker brings its
+  own. A process without a worker, such as the API, runs one too. It works on all queues, not only on its worker's.
+- **Connections:** handler threads + 4 (poller, heartbeater, reaper, scheduler). The runner never holds two at once. The
+  app refuses to start a worker whose pool is smaller.
+- **Roles:** `taskrelay.worker.enabled` decides whether a process of the app runs jobs. In Compose the API doesn't, and
+  two worker containers do.
 
 **Enqueue conflicts.** No row back from `enqueue` means one of the two keys is taken. The existing job is looked up,
 `enqueue_key` first. The look-up can find nothing: a `dedupe_key` is freed the moment its job finishes, which may be
@@ -340,17 +346,18 @@ Three consequences for producers:
   should do it in the same order everywhere, or two of them can deadlock (T-F-36).
 - Under REPEATABLE READ or SERIALIZABLE, a key taken after the caller's transaction began raises `40001`, and the caller
   retries its transaction.
-- A request with both keys that is absorbed by a `dedupe_key` leaves no trace of its `enqueue_key`. If the client retries
-  after that job has finished, a new job is created. That's harmless for work worth a `dedupe_key`, which can be done
-  again.
+- A request with both keys that is absorbed by a `dedupe_key` leaves no trace of its `enqueue_key`. If the client
+  retries after that job has finished, a new job is created. That's harmless for work worth a `dedupe_key`, which can be
+  done again.
 
 **The SQL lives in one file**, `statements.sql` in the core, each statement under a name and with named parameters.
 `SqlFile` reads it, `Query` runs one of them. The file is based on the plan's checked statements. Besides `finished_at`
-(rule 7) it changes seven things: a claim reads the lease length from the queue's row instead of being told; `enqueue`
+(rule 7) it changes eight things: a claim reads the lease length from the queue's row instead of being told; `enqueue`
 takes the caller's `max_attempts`; a delay is added to the database's clock instead of the caller's; `claim_keyed`
 respects a paused queue (the plan's version kept handing out keyed jobs); `metrics_depth` counts each status from its
 own partial index (the plan's version read every finished job, 86 ms for a million of them in the build sandbox); two
-nodes can purge at once without waiting for each other; and `heartbeat` fails at once on a locked row instead of waiting.
+nodes can purge at once without waiting for each other; `heartbeat` fails at once on a locked row instead of waiting;
+and the claims, the heartbeat and the reaper lock rows with `FOR NO KEY UPDATE` instead of `FOR UPDATE` (T-F-39).
 
 **Keyed claims.** `claim_keyed` takes one job whose key has nothing running. Two workers can still pick two jobs of one
 key at the same moment; the unique index refuses the second with SQLSTATE `23505`, and that worker tries again, three
@@ -375,10 +382,10 @@ created stay.
 Fast to slow. Everything except the `SIGKILL` run and the benchmarks runs on CI at every push.
 
 **Conventions.** Tests run against a real PostgreSQL 16 started by Testcontainers, never H2: this project is about how
-PostgreSQL locks rows, so passing on another database would prove nothing. One container serves the whole run. Each test class gets a database
-of its own, because the invariant queries look at whole tables; within it, each test uses its own queue. No test
-sleeps through a real backoff: it sets `run_at = now()`. Leases are 1 s where a test needs one to expire and long
-everywhere else, so a slow machine can't expire one by accident.
+PostgreSQL locks rows, so passing on another database would prove nothing. One container serves the whole run. Each test
+class gets a database of its own, because the invariant queries look at whole tables; within it, each test uses its own
+queue. No test sleeps through a real backoff: it sets `run_at = now()`. Leases are 1 s where a test needs one to expire
+and long everywhere else, so a slow machine can't expire one by accident.
 
 1. **Unit tests, no Docker.** The SQL file reader and its named parameters; missed-run policies as a table; cron times
    including both daylight-saving days; the self-fencing deadline with a fake clock; slot accounting; payload limits.
@@ -391,8 +398,8 @@ everywhere else, so a slow machine can't expire one by accident.
 4. **Worker tests.** Real threads: success, retry, permanent failure, a job that outlives three leases by heartbeat, a
    zombie whose effect rolls back, a lost lease that interrupts, shutdown, a handler that ignores the interrupt, an
    unknown type, slot discipline, `max_runtime`.
-5. **Concurrency tests.** 20,000 jobs and 16 workers, each job claimed once (W1.3); five keys, 300 jobs and 12 workers, no
-   overlap; 16 threads enqueuing one key; three competing schedulers under each policy.
+5. **Concurrency tests.** 20,000 jobs and 16 workers, each job claimed once (W1.3); five keys, 300 jobs and 12 workers,
+   no overlap; 16 threads enqueuing one key; three competing schedulers under each policy.
 6. **Chaos.** In the build: 12 workers, 3,000 jobs, a 1 s lease; per run of a handler about 2% vanish holding the claim,
    2% stall past the lease, 5% fail. Once with each kind of handler, then all eleven queries. The transactional and
    the idempotent handler must be clean; the plain one must be flagged. Nightly, and on demand: `scripts/chaos.sh`
@@ -401,19 +408,17 @@ everywhere else, so a slow machine can't expire one by accident.
    In the plan's trial run M4 was seen only by chaos and M11 by no test at all. The statement tests written in P4 catch
    both, because they stage the moment that matters instead of hoping for it:
 
-   | Mutant | What should catch it |
-   |---|---|
-   | M1 `complete` ignores the token | Only the statement tests, with their staged zombie. The chaos run can't see it, because `status = 'running'` still lets one completion through and no more |
-   | M2 `fail` ignores the token | Statement tests; chaos only when the timing lines up, which doesn't count |
-   | M3 `heartbeat` ignores the token | Statement tests |
-   | M4 closing the attempt ignores the token | Statement tests (the zombie must not close the healthy worker's attempt); chaos, through `v_one_winning_attempt` |
-   | M5 the reaper forgives the crashed attempt | Statement tests; the poison pill |
-   | M6 the reaper leaves the attempt open | Statement tests; chaos |
-   | M7 the claim writes no attempt row | Statement tests; chaos |
-   | M8 a release uses up the attempt | Statement tests |
-   | M9 the claim ignores `run_at` | Statement tests |
-   | M10 the claim ignores a paused queue | Statement tests |
-   | M11 `FOR UPDATE` without `SKIP LOCKED` | A statement test that holds one job's row lock and gives the claim 1 s to take the next job. No check of the results can see it: they are correct, only slower. The benchmark shows by how much |
+   | Mutant | What should catch it | |---|---| | M1 `complete` ignores the token | Only the statement tests, with their
+   staged zombie. The chaos run can't see it, because `status = 'running'` still lets one completion through and no more
+   | | M2 `fail` ignores the token | Statement tests; chaos only when the timing lines up, which doesn't count | | M3
+   `heartbeat` ignores the token | Statement tests | | M4 closing the attempt ignores the token | Statement tests (the
+   zombie must not close the healthy worker's attempt); chaos, through `v_one_winning_attempt` | | M5 the reaper
+   forgives the crashed attempt | Statement tests; the poison pill | | M6 the reaper leaves the attempt open | Statement
+   tests; chaos | | M7 the claim writes no attempt row | Statement tests; chaos | | M8 a release uses up the attempt |
+   Statement tests | | M9 the claim ignores `run_at` | Statement tests | | M10 the claim ignores a paused queue |
+   Statement tests | | M11 `FOR UPDATE` without `SKIP LOCKED` | A statement test that holds one job's row lock and gives
+   the claim 1 s to take the next job. No check of the results can see it: they are correct, only slower. The benchmark
+   shows by how much |
 
 ## 9. Open questions
 
