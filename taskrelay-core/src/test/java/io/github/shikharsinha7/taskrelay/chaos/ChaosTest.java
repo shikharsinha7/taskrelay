@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.shikharsinha7.taskrelay.chaos.ChaosRun.Kind;
 import io.github.shikharsinha7.taskrelay.chaos.ChaosRun.Result;
+import io.github.shikharsinha7.taskrelay.chaos.ChaosRun.WakeUp;
 import io.github.shikharsinha7.taskrelay.chaos.Fate.Odds;
 import io.github.shikharsinha7.taskrelay.chaos.Fate.What;
 import java.util.List;
@@ -61,7 +62,7 @@ class ChaosTest {
 
     /** What holds for every kind of handler: no job is lost, and everything that was planned has happened. */
     private Result run(Kind kind) throws Exception {
-        ChaosRun chaos = new ChaosRun(kind, JOBS, WORKERS, ODDS, SEED);
+        ChaosRun chaos = new ChaosRun(kind, JOBS, WORKERS, ODDS, WakeUp.ANY_TIME, SEED);
         System.out.println(chaos + " begins"); // now, because a run that hangs never gets to its summary
         Result result = chaos.run();
         System.out.println(chaos.summary(result));

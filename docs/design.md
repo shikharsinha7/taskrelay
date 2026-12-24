@@ -462,23 +462,40 @@ and long everywhere else, so a slow machine can't expire one by accident.
    number and not only at the highest: the plan's version accepted attempts numbered 0 and 2. And there is a twelfth
    query, `v_enqueue_key_unique`, for the half of T-INV-6 that had none. The tests run the same file as psql. Each test
    damages a database of its own and expects one query to notice and the others not to.
-8. **Mutants**, in `src/test` only (week 4). Eleven broken copies of the SQL, each with the layer that should notice.
-   In the plan's trial run M4 was seen only by chaos and M11 by no test at all. The statement tests written in P4 catch
-   both, because they stage the moment that matters instead of hoping for it:
+8. **Mutants**, in `src/test` only (W4.2). Eleven broken copies of statements.sql, each with one mistake. `MutantsTest`
+   runs the real tests against each copy, unchanged, and checks this table cell by cell: which layer notices, by which
+   test and with which complaint, and which layer doesn't.
 
-   | Mutant | What should catch it |
-   |---|---|
-   | M1 `complete` ignores the token | The statement tests, with their staged zombie, and `ZombieWorkerTest`, when the zombie wakes up while another worker has the job. The chaos run can't see it, because `status = 'running'` still lets one completion through and no more |
-   | M2 `fail` ignores the token | Statement tests; chaos only when the timing lines up, which doesn't count |
-   | M3 `heartbeat` ignores the token | Statement tests |
-   | M4 closing the attempt ignores the token | Statement tests (the zombie must not close the healthy worker's attempt); chaos, through `v_one_winning_attempt` |
-   | M5 the reaper forgives the crashed attempt | Statement tests; the poison pill |
-   | M6 the reaper leaves the attempt open | Statement tests; chaos |
-   | M7 the claim writes no attempt row | Statement tests; chaos |
-   | M8 a release uses up the attempt | Statement tests |
-   | M9 the claim ignores `run_at` | Statement tests |
-   | M10 the claim ignores a paused queue | Statement tests |
-   | M11 `FOR UPDATE` without `SKIP LOCKED` | A statement test that holds one job's row lock and gives the claim 1 s to take the next job. No check of the results can see it: they are correct, only slower. The benchmark shows by how much |
+   | Mutant | Statement tests | Chaos | Others |
+   |---|---|---|---|
+   | M1 `complete` ignores the token | caught by the staged zombie | not seen, except by luck | `ZombieWorkerTest` catches it in one of its three tests: when the zombie wakes up while another worker has the job. Once the job is over, its status alone turns the zombie away |
+   | M2 `fail` ignores the token | caught by the staged zombie | not seen, except by luck | `ZombieWorkerTest` doesn't: its zombie doesn't fail, it finishes |
+   | M3 `heartbeat` ignores the token | caught by the staged zombie | not seen. A frozen worker gives its job up at its own deadline, and one renewal too many does no harm that lasts | `ZombieWorkerTest` doesn't |
+   | M4 closing the attempt ignores the token | caught by the staged zombie | not seen | `ZombieWorkerTest` doesn't |
+   | M5 the reaper forgives the crash: a job never runs out of attempts | caught | not seen: with 20 attempts nobody comes near the limit | the poison pill catches it |
+   | M6 the reaper leaves the attempt open | caught | caught by `v_open_attempts` | – |
+   | M7 the claim writes no attempt row | caught | caught by `v_attempts_consistent` | – |
+   | M8 a release uses up the attempt | caught | not seen: nobody is shut down in the middle of a job | – |
+   | M9 the claim ignores `run_at` | caught | not seen: too early is not wrong | – |
+   | M10 the claim ignores a paused queue | caught | not seen: nothing is paused | – |
+   | M11 the claim waits for locked rows (no `SKIP LOCKED`) | caught by a test that holds one job's row lock and gives the claim 1 s to take the next job | not seen: the results are right, only slower. The benchmark will show by how much | – |
+
+   No layer is enough alone. The statement tests catch all eleven, because they stage the moment that matters. But they
+   call the SQL themselves, so they say nothing about the Java that calls it in earnest. The chaos run does, and of
+   these eleven it sees two.
+
+   **Two cells were wrong before the mutants ran**, and both say something about the design:
+
+   - *M4.* The plan expected `v_one_winning_attempt` to notice. It doesn't, because two other things keep a completion
+     from closing somebody else's attempt: the statement touches only attempts that are still open, and the reaper closes
+     the lost one in the same statement that takes the job back. So there is never more than one open attempt to close.
+     The plan's statement had no such condition, and with it the chaos run does notice.
+   - *M1.* The plan said that chaos can't see it, because `status = 'running'` lets one completion through and no more.
+     True, but it may be the wrong one. If the zombie wakes up while its successor is at work, it ends the job, and then
+     has no open attempt to mark as the winner, while the successor's stays open. `v_one_winning_attempt` and
+     `v_open_attempts` both report that. In the chaos run it takes luck, as for M2: of eight runs of `ChaosTest` against
+     each (in the build sandbox), two noticed M2 and none noticed M1. A catch that takes luck doesn't count, so the run
+     used here has none: the plan is always the same, and a stalled worker wakes up only once its job is over.
 
 ## 9. Open questions
 

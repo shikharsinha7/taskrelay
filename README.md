@@ -9,11 +9,11 @@ effect applied exactly once.
 **Status: under construction.** The first paragraph is the goal, not yet a result. Today workers claim jobs, run them,
 keep their leases alive, retry failures, take over the jobs of a worker that died, and hand unfinished jobs back when
 they are shut down. A job that ran out of attempts can be replayed. On every push, a chaos test lets some workers die
-and others freeze in the middle of their jobs. The big run that kills whole processes at random, the REST API, cron and
-the metrics are still to come. The queue is added one step at a time; [docs/STATUS.md](docs/STATUS.md) says where it is,
-and [docs/design.md](docs/design.md) is the design it follows. [docs/invariants.md](docs/invariants.md) lists what it
-guarantees, with the test behind each guarantee, and [docs/failure-modes.md](docs/failure-modes.md) what can go wrong
-and what happens then.
+and others freeze in the middle of their jobs, and eleven broken copies of the SQL have to be caught by the tests. The
+big run that kills whole processes at random, the REST API, cron and the metrics are still to come. The queue is added
+one step at a time; [docs/STATUS.md](docs/STATUS.md) says where it is, and [docs/design.md](docs/design.md) is the
+design it follows. [docs/invariants.md](docs/invariants.md) lists what it guarantees, with the test behind each
+guarantee, and [docs/failure-modes.md](docs/failure-modes.md) what can go wrong and what happens then.
 
 ## Run it
 

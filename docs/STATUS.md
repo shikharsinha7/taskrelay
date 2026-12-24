@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W4.1 (chaos run in the build)   Last updated: 2026-12-24
+Project: TaskRelay   Step: W4.2 (eleven mutants as tests)   Last updated: 2026-12-24
 
 ## Checkpoint gates
 
@@ -8,7 +8,7 @@ Project: TaskRelay   Step: W4.1 (chaos run in the build)   Last updated: 2026-12
 - [x] Schema and statement tests (`schema/`, `statements/`) green on CI, run #3
 - [x] Core path implemented (code written with Claude; reviewed and committed by me)
 - [x] Invariant queries green on CI (runs #13 to #17), and each one seen failing on planted damage
-- [ ] Mutation checks: 0 of 11 mutants behave as predicted
+- [x] Mutation checks: 11 of 11 mutants behave as the table in design.md says, after two of its cells were corrected
 - [ ] Chaos run with real `SIGKILL`s clean on my laptop (100,000 jobs)
 - [ ] Benchmark table filled with my own laptop runs (date, config)
 - [ ] README + diagram + failure table + DECISIONS.md + SCALING.md
@@ -38,8 +38,8 @@ Project: TaskRelay   Step: W4.1 (chaos run in the build)   Last updated: 2026-12
 | W3.3 | `feat(dlq): replay dead jobs with a fresh budget and intact history` | done |
 | W3.4 | `test(invariants): verify queries plus corruption tests that prove they can fail` | done |
 | W4.1 | `test(chaos): in-process chaos run with transactional, plain and idempotent handlers` | done |
-| W4.2 | `test(mutants): token-less complete, fail and heartbeat, forgiving reaper and friends must be caught` | next |
-| W4.3 | `feat(api): enqueue, inspect, cancel and replay endpoints with problem+json errors` | |
+| W4.2 | `test(mutants): token-less complete, fail and heartbeat, forgiving reaper and friends must be caught` | done |
+| W4.3 | `feat(api): enqueue, inspect, cancel and replay endpoints with problem+json errors` | next |
 | W4.4 | `test(chaos): compose-based SIGKILL run with 100k jobs and poison pills`, then the tag `v0.1-core` | |
 | W5 | priorities, pause, cancel, serialization keys | |
 | W6 | cron schedules, missed runs, daylight saving | |
@@ -130,12 +130,17 @@ Project: TaskRelay   Step: W4.1 (chaos run in the build)   Last updated: 2026-12
 | 2026-12-24 | Build sandbox | W4.1: the same test with crashes or stalls switched off | red, as it should be: it checks that both really happened |
 | 2026-12-24 | Build sandbox | W4.1: the same test against five broken queues | a completion that deletes its job, the same for one job in a hundred, and a claim without the row lock: red. A reaper that steps over one job in ten: the run never ends. A reaper that takes healthy jobs away too: green, because the queue survives that and only wastes work; `ReapStatementTest` catches it |
 | 2026-12-24 | Build sandbox | W4.1: about one run in twenty hung, for two reasons | Neither was the queue's fault. First: the script that breaks the code on purpose had killed a test run after a timeout, but not the worker process that `PoisonPillTest` had started. It lived on, kept asking its old port for work, and joined a later run that got the same port. That process ends with its parent now. Second: by chance all twelve workers were frozen at once, each until somebody would take its job, and nobody was left to do that. The run has one more reaper now, as the API's process does. It used to hang in the first try of a shorter run with more stalls; now 102 of those in a row didn't |
+| 2026-12-24 | Build sandbox | W4.2: `./mvnw verify` in a clean folder with an empty Maven cache | 369 tests green (357 in the core, 12 in the app) in 3 min 56 s |
+| 2026-12-24 | Build sandbox | W4.2: M1 to M11 against every test class of the table, each in a process of its own | every one is caught by a statement test. The zombie test catches M1, M6 and M7, the poison pill M5, M6 and M7, the chaos run M6 and M7. Two cells of the plan's table were wrong. M4 as the plan wrote it is caught by the chaos run too, because its statement also overwrites attempts that are over. And the zombie test catches M1 only if the zombie wakes up while the second worker is still busy |
+| 2026-12-24 | Build sandbox | W4.2: does the big chaos run notice M1 and M2? Eight runs against each | M1 in none, M2 in two. So "not caught by chaos" is the honest entry for both: a catch that needs luck doesn't count |
+| 2026-12-24 | Build sandbox | W4.2: `MutantsTest` with three planted mistakes: a wrong cell, a mutant that changes nothing, a wrong reason | exactly those three tests are red |
+| 2026-12-24 | Build sandbox | W4.2: `MutantsTest` and `SmallChaosTest` again and again | green 6 times on an idle machine and 4 times with six busy loops, 46 to 81 s |
 
 ## This step
 
-Done:      Real workers now run through a chaos test on every push: crashes, stalls and failures in the middle of 3,000 jobs, with
-           each kind of handler. The invariant queries and the number of jobs decide whether it was right.
-Next:      W4.2: the plan's eleven mutants, kept in the repo as tests.
+Done:      Eleven broken copies of the SQL live in `src/test`. For each, a test says which layer of the tests notices it and which
+           one doesn't, and why the one that notices does.
+Next:      W4.3: the HTTP API.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,

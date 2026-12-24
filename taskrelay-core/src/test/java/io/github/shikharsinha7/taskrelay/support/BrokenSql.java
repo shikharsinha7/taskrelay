@@ -6,8 +6,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.util.function.UnaryOperator;
 
-/** The queue's statements with one of them replaced, for tests about what the Java does when that one misbehaves. */
+/** The queue's statements with a mistake in one of them. */
 public final class BrokenSql {
 
     private BrokenSql() {
@@ -15,15 +16,32 @@ public final class BrokenSql {
 
     /** The replacement has to use the same parameters as the original. */
     public static Statements replacing(String statement, String replacement) {
+        return new Statements(SqlFile.parse(change(statement, original -> replacement)));
+    }
+
+    /**
+     * The whole file with one part of one statement changed. It's changed wherever it occurs in that statement, and it has to
+     * occur, so that a mistake which can't be made any more is noticed.
+     */
+    public static String changing(String statement, String part, String by) {
+        return change(statement, original -> {
+            if (!original.contains(part)) {
+                throw new IllegalArgumentException("nothing in " + statement + " says: " + part);
+            }
+            return original.replace(part, by);
+        });
+    }
+
+    private static String change(String statement, UnaryOperator<String> change) {
         String file = read();
         String nameLine = "-- name: " + statement + "\n";
-        int start = file.indexOf(nameLine);
-        if (start < 0) {
+        int start = file.indexOf(nameLine) + nameLine.length();
+        if (start < nameLine.length()) {
             throw new IllegalArgumentException("no statement called " + statement);
         }
-        int end = file.indexOf("\n-- name:", start);
-        return new Statements(SqlFile.parse(file.substring(0, start) + nameLine + replacement
-                + (end < 0 ? "" : file.substring(end))));
+        int next = file.indexOf("\n-- name:", start);
+        int end = next < 0 ? file.length() : next;
+        return file.substring(0, start) + change.apply(file.substring(start, end)) + file.substring(end);
     }
 
     private static String read() {

@@ -2,8 +2,6 @@ package io.github.shikharsinha7.taskrelay.chaos;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import ch.qos.logback.classic.Level;
-import ch.qos.logback.classic.Logger;
 import io.github.shikharsinha7.taskrelay.JobClient;
 import io.github.shikharsinha7.taskrelay.JobContext;
 import io.github.shikharsinha7.taskrelay.JobSpec;
@@ -11,6 +9,7 @@ import io.github.shikharsinha7.taskrelay.background.Reaper;
 import io.github.shikharsinha7.taskrelay.chaos.Fate.Odds;
 import io.github.shikharsinha7.taskrelay.chaos.Fate.What;
 import io.github.shikharsinha7.taskrelay.support.InvariantChecks;
+import io.github.shikharsinha7.taskrelay.support.Quiet;
 import io.github.shikharsinha7.taskrelay.support.Row;
 import io.github.shikharsinha7.taskrelay.support.TestDatabase;
 import io.github.shikharsinha7.taskrelay.support.TestQueue;
@@ -32,7 +31,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.stream.Collectors;
-import org.slf4j.LoggerFactory;
 
 /**
  * Real workers on a real database empty a queue while some of them die in the middle of a job, some freeze for longer than
@@ -46,12 +44,21 @@ final class ChaosRun {
 
     enum Kind { TRANSACTIONAL, PLAIN, IDEMPOTENT }
 
+    /** When a stalled worker wakes up. */
+    enum WakeUp {
+        /** Some time after its job was taken away. What it meets then is a matter of luck. */
+        ANY_TIME,
+        /** When its job has come to its end somewhere else. What it meets then is always the same. */
+        ONCE_THE_JOB_IS_OVER
+    }
+
     private static final Duration LIMIT = Duration.ofSeconds(120);
 
     private final Kind kind;
     private final int jobs;
     private final int workers;
     private final Odds odds;
+    private final WakeUp wakeUp;
     private final long seed;
 
     private final TestDatabase database = TestDatabase.createMigrated();
@@ -61,11 +68,12 @@ final class ChaosRun {
     private final LongAdder timesWorked = new LongAdder();
     private final Map<String, Integer> foundOnWakingUp = new ConcurrentSkipListMap<>();
 
-    ChaosRun(Kind kind, int jobs, int workers, Odds odds, long seed) {
+    ChaosRun(Kind kind, int jobs, int workers, Odds odds, WakeUp wakeUp, long seed) {
         this.kind = kind;
         this.jobs = jobs;
         this.workers = workers;
         this.odds = odds;
+        this.wakeUp = wakeUp;
         this.seed = seed;
     }
 
@@ -209,16 +217,21 @@ final class ChaosRun {
      * thread doesn't hear it either.
      */
     private void sleepUntilTheJobIsGone(JobContext job, Fate fate) {
+        String notYet = switch (wakeUp) {
+            case ANY_TIME -> "SELECT 1 FROM jobs WHERE id = ? AND status = 'running' AND attempts = " + job.attempt();
+            case ONCE_THE_JOB_IS_OVER -> "SELECT 1 FROM jobs WHERE id = ? AND status IN ('queued', 'running')";
+        };
         Instant end = Instant.now().plus(LIMIT);
         try (TestQueue eye = TestQueue.create(database)) {
-            while (!eye.rows("SELECT 1 FROM jobs WHERE id = ? AND status = 'running' AND attempts = ?", job.jobId(), job.attempt())
-                    .isEmpty()) {
+            while (!eye.rows(notYet, job.jobId()).isEmpty()) {
                 if (Instant.now().isAfter(end)) {
                     throw new IllegalStateException("nobody took job " + job.jobId() + " from its frozen worker");
                 }
                 sleepWhateverHappens(Duration.ofMillis(50));
             }
-            sleepWhateverHappens(fate.sleepsOn());
+            if (wakeUp == WakeUp.ANY_TIME) {
+                sleepWhateverHappens(fate.sleepsOn());
+            }
             List<Row> found = eye.rows("SELECT status FROM jobs WHERE id = ?", job.jobId());
             foundOnWakingUp.merge(found.isEmpty() ? "gone" : found.getFirst().text("status"), 1, Integer::sum);
         } catch (SQLException | RuntimeException e) {
@@ -281,22 +294,5 @@ final class ChaosRun {
     @Override
     public String toString() {
         return "chaos " + kind + " -Dchaos.seed=" + seed;
-    }
-
-    /** Hundreds of workers' last words, each with a stack trace, are of no use to anybody. Errors still come through. */
-    private static final class Quiet implements AutoCloseable {
-
-        private final List<Logger> loggers = List.of(
-                (Logger) LoggerFactory.getLogger("io.github.shikharsinha7.taskrelay"),
-                (Logger) LoggerFactory.getLogger("com.zaxxer.hikari"));
-
-        Quiet() {
-            loggers.forEach(logger -> logger.setLevel(Level.ERROR));
-        }
-
-        @Override
-        public void close() {
-            loggers.forEach(logger -> logger.setLevel(null)); // back to what the root logger says
-        }
     }
 }
