@@ -6,14 +6,18 @@ effect applied exactly once.
 
 [![ci](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml/badge.svg)](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml)
 
-**Status: under construction.** The first paragraph is the goal, not yet a result. Today workers claim jobs, run them,
-keep their leases alive, retry failures, take over the jobs of a worker that died, and hand unfinished jobs back when
-they are shut down. Jobs can be enqueued, looked at, cancelled and replayed over HTTP. On every push, a chaos test lets
-some workers die and others freeze in the middle of their jobs, and eleven broken copies of the SQL have to be caught by
-the tests. A script does the same to whole containers, with `SIGKILL` and 100,000 jobs, every night. Cron, the metrics
-and the numbers from my own machine are still to come. The queue is added one step at a time;
-[docs/STATUS.md](docs/STATUS.md) says where it is, and [docs/design.md](docs/design.md) is the design it follows.
-[docs/invariants.md](docs/invariants.md) lists what it guarantees, with the test behind each guarantee, and
+**Status: `v0.1-core`.** The queue works. The cron scheduler, the metrics and the benchmarks are still to come. On my
+laptop, `scripts/chaos.sh` killed a busy worker container with `SIGKILL` 20 times while four of them worked through
+100,000 jobs. Afterwards no job was missing or stuck, and no effect was applied twice
+([the numbers](#kill-it-at-random)).
+
+Workers claim jobs, run them, keep their leases alive, retry failures, take over the jobs of a worker that died, and
+hand unfinished jobs back when they are shut down. Jobs can be enqueued, looked at, cancelled and replayed over HTTP. On
+every push, a chaos test lets some workers die and others freeze in the middle of their jobs, and eleven broken copies
+of the SQL have to be caught by the tests.
+
+[docs/STATUS.md](docs/STATUS.md) says where the project is, and [docs/design.md](docs/design.md) is the design it
+follows. [docs/invariants.md](docs/invariants.md) lists what it guarantees, with the test behind each guarantee, and
 [docs/failure-modes.md](docs/failure-modes.md) what can go wrong and what happens then.
 
 ## Run it
@@ -82,6 +86,24 @@ all is over, it counts the jobs, runs the twelve queries, and ends with exit cod
 ```
 
 It doesn't touch the database that `docker compose up` uses.
+
+On my laptop, on 24 Dec 2026 at commit `4af0147` (i7-1260P, WSL2, Docker Desktop with 6 CPUs and 7.8 GiB of memory):
+
+| | |
+|---|---|
+| Kills | 20, which hit 80 running jobs |
+| Jobs | all 100,000 succeeded, the 5 poison pills are dead after three attempts each, none is missing |
+| Attempts | 142 ended with their worker, because of a kill or a pill |
+| Effects | 100,000, one for each job |
+| The twelve queries | no violation |
+| Time | 243 s |
+
+The effects are exactly one each because this handler's work and its completion commit together. A handler that writes
+on its own can't have that: in the build's chaos test on the same laptop, the plain one left 3,161 effects for 3,000
+jobs, and the query for it said so.
+
+Don't read a speed out of the time. Each job sleeps for 20 ms, so that a kill finds it at work, and the workers keep
+dying. The benchmark comes later.
 
 ## Run the tests
 

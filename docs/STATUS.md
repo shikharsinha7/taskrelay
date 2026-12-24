@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W4.5 (the chaos script counts right)   Last updated: 2026-12-24
+Project: TaskRelay   Step: W4.6 (chaos run on my laptop)   Last updated: 2026-12-24
 
 ## Checkpoint gates
 
@@ -9,7 +9,7 @@ Project: TaskRelay   Step: W4.5 (the chaos script counts right)   Last updated: 
 - [x] Core path implemented (code written with Claude; reviewed and committed by me)
 - [x] Invariant queries green on CI (runs #13 to #17), and each one seen failing on planted damage
 - [x] Mutation checks: 11 of 11 mutants behave as the table in design.md says, after two of its cells were corrected
-- [ ] Chaos run with real `SIGKILL`s clean on my laptop (100,000 jobs)
+- [x] Chaos run with real `SIGKILL`s clean on my laptop (100,000 jobs)
 - [ ] Benchmark table filled with my own laptop runs (date, config)
 - [ ] README + diagram + failure table + DECISIONS.md + SCALING.md
 - [ ] 60-second demo clip
@@ -42,8 +42,8 @@ Project: TaskRelay   Step: W4.5 (the chaos script counts right)   Last updated: 
 | W4.3 | `feat(api): enqueue, inspect, cancel and replay endpoints with problem+json errors` | done |
 | W4.4 | `test(chaos): compose-based SIGKILL run with 100k jobs and poison pills` | done |
 | W4.5 | `fix(chaos): never start a dead worker container again, so the hits are counted right` (not in the plan) | done |
-| W4.6 | `docs: chaos run on my own laptop` (not in the plan), then the tag `v0.1-core` | next |
-| W5 | priorities, pause, serialization keys (cancel came with W4.3) | |
+| W4.6 | `docs: chaos run on my own laptop` (not in the plan), then the tag `v0.1-core` | done |
+| W5 | priorities, pause, serialization keys (cancel came with W4.3) | next |
 | W6 | cron schedules, missed runs, daylight saving | |
 | W7 | metrics and dashboard, `max_runtime`, retention | |
 | W8 | benchmarks, bloat experiment, README and docs; tag `v1.0` | |
@@ -154,12 +154,15 @@ Project: TaskRelay   Step: W4.5 (the chaos script counts right)   Last updated: 
 | 2026-12-24 | Build sandbox | W4.5: the kill lines of a 100,000-job run added up, against the total in its summary | in three of four such runs, one of them on my laptop, the total was 4 or 5 too high. One worker container had died of a poison pill, and `docker compose up` had started it again before the script could replace it. When it was killed later, the jobs it had lost to the pill were counted as hits of the kill. The verdict never depended on that number |
 | 2026-12-24 | Build sandbox | W4.5: a dead container that nobody has removed yet, and then the old and the new command | the old one starts it again, the new one leaves it alone |
 | 2026-12-24 | Build sandbox | W4.5: `scripts/chaos.sh` with its defaults, and once with `--handler effect_plain` | three full runs, all clean: 75, 85 and 71 jobs hit, and each time the lines add up to the total. With the plain handler, 5,000 jobs and 4 kills: red, as it has to be, with 28 violations of `v_effect_exactly_once` |
+| 2026-12-24 | My laptop (i7-1260P, WSL2, Docker Desktop with 6 CPUs and 7.8 GiB of memory) | W4.4 (`4af0147`): `./mvnw verify` | 493 tests green (383 in the core, 110 in the app) in 3 min 47 s. `ChaosTest` with seed 79972136516: with each kind of handler 66 crashes, 63 stalls and 169 failures among 3,000 jobs, and no lease lost that the plan hadn't foreseen. The transactional and the idempotent handler left 3,000 effects and no violation, the plain one 3,161 effects, reported by `v_effect_exactly_once` |
+| 2026-12-24 | My laptop | W4.4: `scripts/chaos.sh --jobs 5000 --kills 4` | clean. 4 kills hit 16 running jobs |
+| 2026-12-24 | My laptop | W4.4: `scripts/chaos.sh` with its defaults, seed 846473339: 100,000 jobs, 4 workers of 5 threads, 20 kills, 5 poison pills | clean. All 100,000 jobs succeeded with 100,000 effects, the five pills were dead after three attempts, 142 attempts ended with their worker, and `verify.sql` printed nothing. 243 s, or 412 jobs/s while workers died |
+| 2026-12-24 | My laptop | W4.4: how many running jobs the 20 kills of that run hit | 80, added up from the script's line for each kill. Its summary said 85, because of the mistake that W4.5 corrects |
 
 ## This step
 
-Done:      A worker container has only one life in `scripts/chaos.sh` now, so the number of jobs hit by the kills is right. If it
-           ever isn't, the summary says so.
-Next:      W4.6: the numbers from my laptop.
+Done:      The full suite and the `SIGKILL` run with 100,000 jobs are clean on my laptop, and the README has the numbers.
+Next:      The tag `v0.1-core`. Then W5.1: priorities and pause.
 Blocked:   Nothing.
 Not run yet: CI for this commit; the nightly workflow.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
