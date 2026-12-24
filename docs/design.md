@@ -182,16 +182,18 @@ plan; the rest came up while writing this document.
 
 Base path `/v1`. JSON bodies with snake_case field names. Errors use `application/problem+json` (RFC 9457) with an extra
 `code` field. Every `/v1` request needs `Authorization: Bearer <token>`, one static token from the environment variable
-`TASKRELAY_API_TOKEN`; with none configured, every request is refused.
+`TASKRELAY_API_TOKEN`; with none configured, every request is refused. Compose sets one for local use,
+`local-dev-token`, and publishes its ports on this machine only. The paths under `/v1` exist only in a process
+without a worker, because requests there would share the connection pool with the heartbeats (T-F-17).
 
 | Method and path | Purpose | Success | Step |
 |---|---|---|---|
-| `POST /v1/jobs` | Enqueue `{type, queue?, payload?, priority?, run_at? or delay_seconds?, max_attempts?, dedupe_key?, serialization_key?}`. The header `Idempotency-Key` becomes `enqueue_key` | `201`, or `200` with `"deduplicated": true` | week 4 |
-| `GET /v1/jobs/{id}` | The job and its attempts | `200` | week 4 |
-| `GET /v1/jobs?queue=&status=&type=&limit=&after_id=` | List by id, up to 200 per page | `200` | week 4 |
-| `POST /v1/jobs/{id}/cancel` | Cancel a `queued` job | `200` | week 4 |
-| `POST /v1/jobs/{id}/replay` | Replay a `dead` job | `200` | week 4 |
-| `POST /v1/queues/{name}/replay-dead?limit=&spread_seconds=` | Replay many, spread over time | `202` | week 4 |
+| `POST /v1/jobs` | Enqueue `{type, queue?, payload?, priority?, run_at? or delay_seconds?, max_attempts?, dedupe_key?, serialization_key?}`. The header `Idempotency-Key` becomes `enqueue_key` | `201`, or `200` with `"deduplicated": true` | W4.3 |
+| `GET /v1/jobs/{id}` | The job and its attempts | `200` | W4.3 |
+| `GET /v1/jobs?queue=&status=&type=&limit=&after_id=` | List by id, 50 per page, up to 200 on request. `next_after_id` is the `after_id` of the next page | `200` | W4.3 |
+| `POST /v1/jobs/{id}/cancel` | Cancel a `queued` job | `200` | W4.3 |
+| `POST /v1/jobs/{id}/replay` | Replay a `dead` job | `200` | W4.3 |
+| `POST /v1/queues/{name}/replay-dead?limit=&spread_seconds=` | Replay many, oldest first, spread over time: 100 over 60 s unless told otherwise, 1,000 over a day at most. Says how many were `replayed` and how many `skipped` | `202` | W4.3 |
 | `GET /v1/queues`, `GET /v1/queues/{name}` | Settings and depth by status | `200` | week 5 |
 | `PUT /v1/queues/{name}` | Create a queue or change its settings | `201` or `200` | week 5 |
 | `POST /v1/queues/{name}/pause`, `/resume` | Stop and restart claiming | `200` | week 5 |
@@ -201,7 +203,12 @@ Base path `/v1`. JSON bodies with snake_case field names. Errors use `applicatio
 | `GET /actuator/health`, `/actuator/prometheus` | Operations, no token | `200` | P2, week 7 |
 
 **Limits.** Payload 64 KiB of JSON; store a reference to anything bigger. Priority from -10 to 10, higher first, default
-0. `max_attempts` from 1 to 100, default from the queue. Keys and type names up to 200 characters.
+0. `max_attempts` from 1 to 100, default from the queue. Keys and type names up to 200 characters. A request body can
+have up to 512 KiB, because a payload may be written with more spaces than PostgreSQL keeps.
+
+**Nothing is ignored.** An unknown field or parameter, a field that appears twice, a number where a string belongs: all
+are `INVALID_REQUEST`, with the name of the culprit. A client that writes `delay` instead of `delay_seconds` should hear
+about it, and not wonder why its job runs at once.
 
 **The same `Idempotency-Key` twice.** Same type and payload: the first job comes back with `200`, whatever state it's
 in. A different type or payload: `422 IDEMPOTENCY_KEY_REUSED`, as in LedgerCore. (The plan's error list doesn't have
@@ -217,7 +224,13 @@ compared: it means "something for this key is already pending", and that's the a
 | 413 | `PAYLOAD_TOO_LARGE` | |
 | 422 | `IDEMPOTENCY_KEY_REUSED`, `UNKNOWN_JOB_TYPE` | The key belongs to another job; no handler has that name |
 | 500 | `INTERNAL` | A bug |
-| 503 | `TRY_AGAIN` | The database is unavailable |
+| 503 | `TRY_AGAIN` | The database is unavailable or too busy; the same request can be sent again |
+
+Four codes come with more than words: `JOB_NOT_CANCELLABLE` and `JOB_NOT_DEAD` with `status_of_job`, and
+`DEDUPE_KEY_TAKEN` and `IDEMPOTENCY_KEY_REUSED` with `other_job_id`, the job in the way. What Spring refuses by itself,
+such as a path that doesn't exist or a method it doesn't support, is a problem with a `code` too: the name of its HTTP
+status, `NOT_FOUND` or `METHOD_NOT_ALLOWED`. `TRY_AGAIN` also covers a statement that waited for more than 5 s, for
+example for another producer that holds the same key in an open transaction.
 
 `UNKNOWN_JOB_TYPE` exists because a misspelt type would otherwise be claimed, given back and claimed again every 30
 seconds without end. The API can check: it runs the same image as the workers.
@@ -379,6 +392,33 @@ A dead job doesn't hold its `dedupe_key`, so a newer job may have taken it. Then
 and the caller gets a `DedupeKeyTakenException` with the id of that job. If it has ended by the time the client looks
 for it, the replay is simply tried again, five times at most, like an enqueue. Two replays of one job at the same moment
 are one replay: the second waits for the first and then finds a job that isn't dead.
+
+**Bulk replay.** `JobClient.replayDead(queue, limit, spread)` does the same for many, oldest first. The first is ready
+at once and the others follow at equal distances, because whatever killed them may not survive all of them together.
+(The plan drew each time at random, which leaves clumps and gaps.)
+
+- Jobs whose `dedupe_key` is taken are skipped and stay dead. They don't count towards the limit; otherwise a hundred of
+  them at the front would hide every job behind them.
+- Each job is a transaction of its own. With one for all, a producer that holds one of the keys in an open transaction
+  would hold up the whole call, and with two of them it could deadlock. If a call fails halfway, what has been replayed
+  stays replayed, and the next call goes on with the rest.
+
+**Cancel.** `JobClient.cancel(id)` ends a job that is waiting: ready, delayed or between two attempts. It's one
+conditional `UPDATE`, as everything is: `WHERE status = 'queued'`. If a claim gets the row first, the cancellation waits
+for its few milliseconds and then matches nothing, and the caller hears that the job is `running`. If the cancellation
+is first, the claim steps over the row. A running job can't be cancelled: its worker wouldn't know, and would do the
+work anyway. (The plan put cancel into week 5 and had no statement for it.)
+
+**The client's own limit.** On a connection of its own, `JobClient` waits 5 s for a statement, like the worker (T-F-37).
+Otherwise one producer that holds a key and never commits would hold up every other request with that key, one
+connection each, until the pool is empty. On the caller's connection the caller sets the limits.
+
+**Looking at jobs.** `find_job` reads a job and its attempts in one statement, so the two always fit together. The lease
+token is in neither: whoever has it can end the job. A list is ordered by id and goes on after the last one, so a page
+costs the same wherever it is. It leaves the payloads out, which can be 64 KiB each. Filtering by `dead` uses its index.
+Filtering by `queued` may not: with a million finished jobs, finding 50 queued ones read the whole table, 70 to 80 ms in
+the build sandbox. An index for it would cost every claim a little, for a request that people make by hand, so there is
+none.
 
 **The SQL lives in one file**, `statements.sql` in the core, each statement under a name and with named parameters.
 `SqlFile` reads it, `Query` runs one of them. The file is based on the plan's checked statements. Besides `finished_at`

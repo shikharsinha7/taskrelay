@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W4.2 (eleven mutants as tests)   Last updated: 2026-12-24
+Project: TaskRelay   Step: W4.3 (HTTP API)   Last updated: 2026-12-24
 
 ## Checkpoint gates
 
@@ -39,9 +39,9 @@ Project: TaskRelay   Step: W4.2 (eleven mutants as tests)   Last updated: 2026-1
 | W3.4 | `test(invariants): verify queries plus corruption tests that prove they can fail` | done |
 | W4.1 | `test(chaos): in-process chaos run with transactional, plain and idempotent handlers` | done |
 | W4.2 | `test(mutants): token-less complete, fail and heartbeat, forgiving reaper and friends must be caught` | done |
-| W4.3 | `feat(api): enqueue, inspect, cancel and replay endpoints with problem+json errors` | next |
-| W4.4 | `test(chaos): compose-based SIGKILL run with 100k jobs and poison pills`, then the tag `v0.1-core` | |
-| W5 | priorities, pause, cancel, serialization keys | |
+| W4.3 | `feat(api): enqueue, inspect, cancel and replay endpoints with problem+json errors` | done |
+| W4.4 | `test(chaos): compose-based SIGKILL run with 100k jobs and poison pills`, then the tag `v0.1-core` | next |
+| W5 | priorities, pause, serialization keys (cancel came with W4.3) | |
 | W6 | cron schedules, missed runs, daylight saving | |
 | W7 | metrics and dashboard, `max_runtime`, retention | |
 | W8 | benchmarks, bloat experiment, README and docs; tag `v1.0` | |
@@ -135,12 +135,19 @@ Project: TaskRelay   Step: W4.2 (eleven mutants as tests)   Last updated: 2026-1
 | 2026-12-24 | Build sandbox | W4.2: does the big chaos run notice M1 and M2? Eight runs against each | M1 in none, M2 in two. So "not caught by chaos" is the honest entry for both: a catch that needs luck doesn't count |
 | 2026-12-24 | Build sandbox | W4.2: `MutantsTest` with three planted mistakes: a wrong cell, a mutant that changes nothing, a wrong reason | exactly those three tests are red |
 | 2026-12-24 | Build sandbox | W4.2: `MutantsTest` and `SmallChaosTest` again and again | green 6 times on an idle machine and 4 times with six busy loops, 46 to 81 s |
+| 2026-12-24 | Build sandbox | W4.3: `./mvnw verify` in a clean folder with an empty Maven cache | 492 tests green (383 in the core, 109 in the app) in 4 min 23 s |
+| 2026-12-24 | Build sandbox | W4.3: 48 mutants of the core's new parts (cancel, bulk replay, the look-ups, the limits in `JobSpec`) | 48 of 48 caught, one of them because the replay never ends |
+| 2026-12-24 | Build sandbox | W4.3: 46 mutants of the API (token, errors, reading requests, defaults, status codes) | 45 of 46 caught. The survivor changes nothing: it reads a string in another way after a check has made sure that it is one. Six more survived at first and showed gaps in the tests: a scheme such as `Digest` with the right token, the missing `WWW-Authenticate`, the token on paths that aren't under `/v1/jobs`, an empty token compared with an empty one, a pool without a free connection, and the filter by type. A seventh showed that a setting had no effect; it's gone |
+| 2026-12-24 | Build sandbox | W4.3: the statement mutants again, 83 now | 80 of 83 caught, two of them because the tests hang. The same three survivors as ever |
+| 2026-12-24 | Build sandbox | W4.3: `list_jobs` with 1,000,000 finished jobs | a page, or the dead ones: under 1 ms. 50 queued ones: the whole table is read, 70 to 80 ms. Left as it is, see design.md |
+| 2026-12-24 | Build sandbox | W4.3: the requests of the README against `docker compose up`: enqueue, the same again with its key, look, list, cancel, replay, no token | as described. A worker killed with `SIGKILL` while it had 5 of 20 jobs: they show two attempts, `lease_expired` and `succeeded`, and `scripts/verify.sql` prints nothing |
 
 ## This step
 
-Done:      Eleven broken copies of the SQL live in `src/test`. For each, a test says which layer of the tests notices it and which
-           one doesn't, and why the one that notices does.
-Next:      W4.3: the HTTP API.
+Done:      Jobs can be enqueued, looked at, listed, cancelled and replayed over HTTP, one at a time or many. Every error is a
+           problem+json document with a code, and every code has been seen in a test over real HTTP. Without a configured token
+           every request is refused.
+Next:      W4.4: worker containers killed with `SIGKILL` while they work through 100,000 jobs.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,

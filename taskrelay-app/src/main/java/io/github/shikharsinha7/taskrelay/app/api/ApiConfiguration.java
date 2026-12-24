@@ -1,0 +1,32 @@
+package io.github.shikharsinha7.taskrelay.app.api;
+
+import com.zaxxer.hikari.HikariDataSource;
+import io.github.shikharsinha7.taskrelay.JobClient;
+import io.github.shikharsinha7.taskrelay.JobReader;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import tools.jackson.databind.json.JsonMapper;
+
+@Configuration(proxyBeanMethods = false)
+class ApiConfiguration {
+
+    @Bean
+    JobClient jobClient(HikariDataSource pool) {
+        return new JobClient(pool);
+    }
+
+    @Bean
+    JobReader jobReader(HikariDataSource pool) {
+        return new JobReader(pool);
+    }
+
+    /** Everything under /v1. The health check needs no token. */
+    @Bean
+    FilterRegistrationBean<TokenFilter> tokenFilter(@Value("${taskrelay.api.token:}") String token, JsonMapper json) {
+        FilterRegistrationBean<TokenFilter> filter = new FilterRegistrationBean<>(new TokenFilter(token, json));
+        filter.addUrlPatterns("/v1/*");
+        return filter;
+    }
+}

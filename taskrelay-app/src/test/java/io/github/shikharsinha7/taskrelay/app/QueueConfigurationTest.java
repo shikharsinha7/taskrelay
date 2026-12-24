@@ -10,6 +10,10 @@ import io.github.shikharsinha7.taskrelay.background.Reaper;
 import io.github.shikharsinha7.taskrelay.support.InvariantChecks;
 import io.github.shikharsinha7.taskrelay.support.TestDatabase;
 import io.github.shikharsinha7.taskrelay.worker.Worker;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.List;
@@ -34,6 +38,18 @@ class QueueConfigurationTest {
 
             await().untilAsserted(() -> assertThat(status(id)).isEqualTo("succeeded"));
             assertThat(jdbc.sql("SELECT job_id FROM effects").query(Long.class).list()).containsExactly(id);
+        }
+    }
+
+    /** Its connections are counted, and HTTP requests must not take the ones that the heartbeats need. */
+    @Test
+    void aWorkerDoesNotAnswerTheApi() throws Exception {
+        try (ConfigurableApplicationContext app = start("--taskrelay.worker.enabled=true", "--taskrelay.api.token=t");
+                HttpClient http = HttpClient.newHttpClient()) {
+            HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:"
+                    + app.getEnvironment().getProperty("local.server.port") + "/v1/jobs")).header("Authorization", "Bearer t").build();
+
+            assertThat(http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(404);
         }
     }
 

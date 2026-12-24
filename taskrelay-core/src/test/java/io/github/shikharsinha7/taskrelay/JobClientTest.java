@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
 
+import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
+import io.github.shikharsinha7.taskrelay.sql.Statements;
 import io.github.shikharsinha7.taskrelay.support.Hooks;
 import io.github.shikharsinha7.taskrelay.support.Row;
 import io.github.shikharsinha7.taskrelay.support.TestDatabase;
@@ -128,6 +130,36 @@ class JobClientTest {
     void aPayloadTheDatabaseCannotStoreAsJsonIsTheCallersMistake(String payload) {
         assertThatIllegalArgumentException().isThrownBy(() -> client.enqueue(spec().payload(payload).build()))
                 .withMessage("payload is not JSON that PostgreSQL can store");
+    }
+
+    /** Whatever PostgreSQL refuses to store is wrong with the job and not with the database, so trying again is no use. */
+    @Test
+    void otherValuesTheDatabaseCannotStoreAreTheCallersMistakeToo() {
+        for (JobSpec impossible : List.of(
+                spec().payload("{\"n\": 1e999999}").build(),
+                spec().delay(Duration.ofSeconds(Long.MAX_VALUE)).build(),
+                spec().dedupeKey("a\0b").build())) {
+            assertThatIllegalArgumentException().isThrownBy(() -> client.enqueue(impossible))
+                    .withMessageStartingWith("PostgreSQL can't store this job: ").withMessageNotContaining("\n");
+        }
+    }
+
+    /**
+     * Another transaction has the key and doesn't commit. In its own transaction this client doesn't wait for that as long as it
+     * takes. An HTTP request behind it would hang, and in the end all of them.
+     */
+    @Test
+    void aProducerThatNeverCommitsDoesNotHoldUpEverybodyElse() throws SQLException {
+        JobClient impatient = new JobClient(new QueueDatabase(database.dataSource(), new Statements(), Duration.ofSeconds(1)));
+        try (Connection open = queue.connect()) {
+            open.setAutoCommit(false);
+            client.enqueue(open, spec().dedupeKey("held").build());
+
+            assertRefused("57014", () -> impatient.enqueue(spec().dedupeKey("held").build()));
+
+            open.rollback();
+        }
+        assertThat(impatient.enqueue(spec().dedupeKey("held").build()).deduplicated()).isFalse();
     }
 
     // ---- the enqueue key: did this request already create a job?

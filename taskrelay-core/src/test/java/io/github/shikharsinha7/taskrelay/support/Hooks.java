@@ -4,7 +4,10 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.concurrent.Callable;
+import javax.sql.DataSource;
+import org.postgresql.ds.PGSimpleDataSource;
 
 /** Makes something happen at an exact point in the code under test, instead of hoping the timing works out. */
 public final class Hooks {
@@ -24,6 +27,16 @@ public final class Hooks {
             }
             return call.call();
         });
+    }
+
+    /** New connections to this database, all of them with such a hook. */
+    public static DataSource before(String statement, TestDatabase database, Callable<?> action) {
+        return new PGSimpleDataSource() {
+            @Override
+            public Connection getConnection() throws SQLException {
+                return before(statement, database.connect(), action);
+            }
+        };
     }
 
     /** The same connection, except that the action runs after each commit has gone through. If it throws, commit() does. */

@@ -161,11 +161,19 @@ WITH released AS (
 DELETE FROM job_attempts a USING released r WHERE a.job_id = r.id AND a.lease_token = :lease_token
 RETURNING a.job_id;
 
+-- name: cancel
+-- Only a job that is waiting: ready, delayed, or between two attempts. A running one is its worker's.
+-- The row lock decides between a cancellation and a claim at the same moment. If the claim has the row, this waits for it
+-- and then finds a running job, so nothing. If this has the row, the claim steps over it.
+UPDATE jobs SET status = 'cancelled', finished_at = now(), updated_at = now()
+WHERE id = :id AND status = 'queued'
+RETURNING id;
+
 -- name: replay_dead
--- A dead job starts over: ready at once, with as many attempts as it was enqueued with. attempts keeps counting, because
+-- A dead job starts over: ready after the delay, with as many attempts as it was enqueued with. attempts keeps counting, because
 -- attempt numbers are unique per job. max_attempts moves up instead, and attempts_before marks where the new budget begins.
 -- What made it dead stays in the history. Fails with 23505 if a newer job has taken this job's dedupe_key.
-UPDATE jobs SET status = 'queued', run_at = now(), finished_at = NULL, last_error = NULL, updated_at = now(),
+UPDATE jobs SET status = 'queued', run_at = now() + make_interval(secs => :delay_seconds), finished_at = NULL, last_error = NULL, updated_at = now(),
        max_attempts = attempts + (max_attempts - attempts_before), attempts_before = attempts
 WHERE id = :id AND status = 'dead'
 RETURNING id;
@@ -180,6 +188,38 @@ SELECT holder.id FROM jobs dead
 JOIN jobs holder ON holder.queue = dead.queue AND holder.dedupe_key = dead.dedupe_key
                 AND holder.status IN ('queued', 'running')
 WHERE dead.id = :id;
+
+-- name: find_dead
+-- For a bulk replay: a queue's next dead jobs, oldest first, and whether another job has taken their dedupe_key.
+SELECT dead.id, EXISTS (SELECT 1 FROM jobs holder WHERE holder.queue = dead.queue AND holder.dedupe_key = dead.dedupe_key
+                          AND holder.status IN ('queued', 'running')) AS key_taken
+FROM jobs dead
+WHERE dead.queue = :queue AND dead.status = 'dead' AND dead.id > :after_id
+ORDER BY dead.id LIMIT :limit;
+
+-- name: find_queue
+SELECT name FROM queues WHERE name = :queue;
+
+-- name: find_job
+-- One row per attempt, or one row with NULLs if there is none. One statement, so the job and its attempts are from the same
+-- moment. No token: whoever knows it can end the job.
+SELECT j.id, j.queue, j.type, j.status, j.priority, j.run_at, j.attempts, j.max_attempts, j.dedupe_key, j.enqueue_key,
+       j.serialization_key, j.worker_id, j.lease_until, j.last_error, j.created_at, j.started_at, j.finished_at, j.payload,
+       a.attempt_no, a.worker_id AS attempt_worker_id, a.started_at AS attempt_started_at,
+       a.finished_at AS attempt_finished_at, a.outcome AS attempt_outcome, a.error AS attempt_error
+FROM jobs j LEFT JOIN job_attempts a ON a.job_id = j.id
+WHERE j.id = :id
+ORDER BY a.attempt_no;
+
+-- name: list_jobs
+-- NULL means any. The next page begins after the last id of this one, so it costs the same however far down it is. No payloads:
+-- a page of 200 could have 13 MB of them.
+SELECT id, queue, type, status, priority, run_at, attempts, max_attempts, dedupe_key, enqueue_key, serialization_key,
+       worker_id, lease_until, last_error, created_at, started_at, finished_at, NULL AS payload
+FROM jobs
+WHERE id > :after_id AND (:queue::text IS NULL OR queue = :queue)
+  AND (:status::text IS NULL OR status = :status) AND (:type::text IS NULL OR type = :type)
+ORDER BY id LIMIT :limit;
 
 -- name: purge_finished
 -- Delete old jobs, never dead ones. Attempts go with them; a cron slot stays and loses its link. SKIP LOCKED lets two

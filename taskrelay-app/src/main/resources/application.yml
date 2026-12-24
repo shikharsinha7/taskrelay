@@ -16,7 +16,12 @@ spring:
     # V1 and V3 (the queue) come from taskrelay-core's jar, V2 and V4 (the demo tables) from this module.
     locations: classpath:db/migration
 
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+
 taskrelay:
+  # api.token: the one token every request to /v1 has to bring. It has no default, and without it all of them are refused.
+  # In the environment: TASKRELAY_API_TOKEN
   reap-every: 5s
   worker:
     enabled: false      # true: this process runs jobs. In Compose: TASKRELAY_WORKER_ENABLED

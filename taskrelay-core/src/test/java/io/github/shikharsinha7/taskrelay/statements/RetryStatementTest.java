@@ -258,6 +258,6 @@ class RetryStatementTest {
     }
 
     private List<Long> replay(long id) throws SQLException {
-        return queue.sql("replay_dead").set("id", id).list(row -> row.getLong("id"));
+        return queue.sql("replay_dead").set("id", id).set("delay_seconds", 0).list(row -> row.getLong("id"));
     }
 }

@@ -62,7 +62,7 @@ class InvariantChecksTest {
 
         Claim unlucky = claim("replayed", Map.of("max_attempts", 1));
         queue.fail(unlucky, "planted", false);
-        queue.sql("replay_dead").set("id", unlucky.id()).list(row -> row.getLong("id"));
+        queue.sql("replay_dead").set("id", unlucky.id()).set("delay_seconds", 0).list(row -> row.getLong("id"));
         succeeds(claimAgain(unlucky));
 
         queue.fail(claim("dead", Map.of()), "planted", true);

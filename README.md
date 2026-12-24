@@ -8,9 +8,9 @@ effect applied exactly once.
 
 **Status: under construction.** The first paragraph is the goal, not yet a result. Today workers claim jobs, run them,
 keep their leases alive, retry failures, take over the jobs of a worker that died, and hand unfinished jobs back when
-they are shut down. A job that ran out of attempts can be replayed. On every push, a chaos test lets some workers die
-and others freeze in the middle of their jobs, and eleven broken copies of the SQL have to be caught by the tests. The
-big run that kills whole processes at random, the REST API, cron and the metrics are still to come. The queue is added
+they are shut down. Jobs can be enqueued, looked at, cancelled and replayed over HTTP. On every push, a chaos test lets
+some workers die and others freeze in the middle of their jobs, and eleven broken copies of the SQL have to be caught by
+the tests. The big run that kills whole processes at random, cron and the metrics are still to come. The queue is added
 one step at a time; [docs/STATUS.md](docs/STATUS.md) says where it is, and [docs/design.md](docs/design.md) is the
 design it follows. [docs/invariants.md](docs/invariants.md) lists what it guarantees, with the test behind each
 guarantee, and [docs/failure-modes.md](docs/failure-modes.md) what can go wrong and what happens then.
@@ -23,22 +23,39 @@ Needs Docker. This starts PostgreSQL, the API and two workers:
 docker compose up --build -d --wait
 ```
 
-There is no HTTP endpoint for jobs yet, so they go in through SQL. Here are 20 jobs of five seconds each. Kill a worker
-while it's busy with some of them:
+Every request under `/v1` needs a token. Compose sets one for local use only, `local-dev-token`; put your own into
+`TASKRELAY_API_TOKEN`. Enqueue a job, and look at it with the `id` from the answer:
 
 ```
-docker compose exec postgres psql -U relay_owner -d taskrelay -c \
-  "INSERT INTO jobs (queue, type) SELECT 'default', 'effect_slow' FROM generate_series(1, 20)"
+AUTH='Authorization: Bearer local-dev-token'
+curl -H "$AUTH" -H 'Content-Type: application/json' -H 'Idempotency-Key: order-42' \
+  -d '{"type": "effect", "payload": {"n": 42}}' localhost:8080/v1/jobs
+curl -H "$AUTH" localhost:8080/v1/jobs/1
+```
+
+Send the first request again, and the answer is the same job, with `"deduplicated": true`.
+
+Now 20 jobs of five seconds each. Kill a worker while it's busy with some of them:
+
+```
+for i in $(seq 20); do
+  curl -s -H "$AUTH" -H 'Content-Type: application/json' -d '{"type": "effect_slow"}' localhost:8080/v1/jobs; echo
+done
 docker kill -s SIGKILL taskrelay-worker-1
+curl -H "$AUTH" 'localhost:8080/v1/jobs?status=running'
 ```
 
 Its jobs stay `running` until their leases end, 30 seconds at most. Then they go back to the queue, and the other worker
-does them. The history shows both attempts:
+does them. `GET /v1/jobs/{id}` shows such a job with both attempts, the first one as `lease_expired`.
 
-```
-docker compose exec postgres psql -U relay_owner -d taskrelay -c \
-  "SELECT job_id, attempt_no, worker_id, outcome FROM job_attempts ORDER BY job_id, attempt_no"
-```
+There are three more requests. All errors are `application/problem+json` with a `code`;
+[docs/design.md](docs/design.md), section 6, lists them.
+
+| Request | What it does |
+|---|---|
+| `POST /v1/jobs/{id}/cancel` | ends a job that is still waiting |
+| `POST /v1/jobs/{id}/replay` | gives a dead job another chance |
+| `POST /v1/queues/{name}/replay-dead?limit=100&spread_seconds=60` | the same for many, spread over time |
 
 A worker that is stopped properly loses no time. `docker stop taskrelay-worker-2` gives its jobs 20 seconds to finish,
 and puts those that don't back into the queue at once, without counting the attempt.

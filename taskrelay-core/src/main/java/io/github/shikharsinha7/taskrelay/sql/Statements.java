@@ -1,12 +1,19 @@
 package io.github.shikharsinha7.taskrelay.sql;
 
+import io.github.shikharsinha7.taskrelay.Job;
+import io.github.shikharsinha7.taskrelay.Job.Attempt;
+import io.github.shikharsinha7.taskrelay.JobReader.Filter;
+import io.github.shikharsinha7.taskrelay.JobReader.JobWithAttempts;
 import io.github.shikharsinha7.taskrelay.JobSpec;
 import io.github.shikharsinha7.taskrelay.worker.ClaimedJob;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -50,7 +57,7 @@ public final class Statements {
                 .set("payload", spec.payload())
                 .set("priority", spec.priority())
                 .set("run_at", spec.runAt())
-                .set("delay_seconds", spec.delay().toMillis() / 1000.0)
+                .set("delay_seconds", seconds(spec.delay()))
                 .set("max_attempts", spec.maxAttempts())
                 .set("dedupe_key", spec.dedupeKey())
                 .set("enqueue_key", spec.enqueueKey())
@@ -161,9 +168,73 @@ public final class Statements {
     public record ReapedJob(long id, String status) {
     }
 
-    /** Puts a dead job back into the queue with a new budget of attempts. False if there is no dead job with this id. */
-    public boolean replayDead(Connection connection, long jobId) throws SQLException {
-        return query("replay_dead", connection).set("id", jobId).first(row -> true).isPresent();
+    /** Ends a job that is waiting. False if there is no waiting job with this id. */
+    public boolean cancel(Connection connection, long jobId) throws SQLException {
+        return query("cancel", connection).set("id", jobId).first(row -> true).isPresent();
+    }
+
+    /**
+     * Puts a dead job back into the queue with a new budget of attempts. False if there is no dead job with this id. Fails with
+     * SQLSTATE 23505 if another job has its dedupe key.
+     */
+    public boolean replayDead(Connection connection, long jobId, Duration delay) throws SQLException {
+        return query("replay_dead", connection).set("id", jobId).set("delay_seconds", seconds(delay))
+                .first(row -> true).isPresent();
+    }
+
+    /** Up to {@code limit} dead jobs of a queue whose id is greater than this, oldest first. */
+    public List<DeadJob> findDead(Connection connection, String queue, long afterId, int limit) throws SQLException {
+        return query("find_dead", connection).set("queue", queue).set("after_id", afterId).set("limit", limit)
+                .list(row -> new DeadJob(row.getLong("id"), row.getBoolean("key_taken")));
+    }
+
+    /** @param keyTaken whether a waiting or running job has its dedupe key, so that it can't be replayed now */
+    public record DeadJob(long id, boolean keyTaken) {
+    }
+
+    public boolean queueExists(Connection connection, String queue) throws SQLException {
+        return query("find_queue", connection).set("queue", queue).first(row -> true).isPresent();
+    }
+
+    /** The job and its attempts, first to last, from the same moment. Empty if there is no such job. */
+    public Optional<JobWithAttempts> findJob(Connection connection, long jobId) throws SQLException {
+        record Line(Job job, Attempt attempt) {
+        }
+        List<Line> lines = query("find_job", connection).set("id", jobId).list(row -> new Line(job(row), attempt(row)));
+        return lines.isEmpty() ? Optional.empty() : Optional.of(new JobWithAttempts(lines.getFirst().job(),
+                lines.stream().map(Line::attempt).filter(Objects::nonNull).toList()));
+    }
+
+    /** One page of jobs, oldest first, without their payloads. */
+    public List<Job> listJobs(Connection connection, Filter filter) throws SQLException {
+        return query("list_jobs", connection).set("queue", filter.queue()).set("status", filter.status())
+                .set("type", filter.type()).set("after_id", filter.afterId()).set("limit", filter.limit())
+                .list(Statements::job);
+    }
+
+    private static Job job(ResultSet row) throws SQLException {
+        return new Job(row.getLong("id"), row.getString("queue"), row.getString("type"), row.getString("status"),
+                row.getInt("priority"), instant(row, "run_at"), row.getInt("attempts"), row.getInt("max_attempts"),
+                row.getString("dedupe_key"), row.getString("enqueue_key"), row.getString("serialization_key"),
+                row.getString("worker_id"), instant(row, "lease_until"), row.getString("last_error"),
+                instant(row, "created_at"), instant(row, "started_at"), instant(row, "finished_at"), row.getString("payload"));
+    }
+
+    /** Null for a job that nobody has claimed yet. */
+    private static Attempt attempt(ResultSet row) throws SQLException {
+        int number = row.getInt("attempt_no");
+        return row.wasNull() ? null : new Attempt(number, row.getString("attempt_worker_id"),
+                instant(row, "attempt_started_at"), instant(row, "attempt_finished_at"), row.getString("attempt_outcome"),
+                row.getString("attempt_error"));
+    }
+
+    private static Instant instant(ResultSet row, String column) throws SQLException {
+        OffsetDateTime time = row.getObject(column, OffsetDateTime.class);
+        return time == null ? null : time.toInstant();
+    }
+
+    private static double seconds(Duration duration) {
+        return duration.toSeconds() + duration.toNanosPart() / 1e9;
     }
 
     /** Empty if there is no such job. */

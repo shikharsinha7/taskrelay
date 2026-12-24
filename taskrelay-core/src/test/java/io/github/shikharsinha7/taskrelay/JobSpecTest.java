@@ -39,14 +39,17 @@ class JobSpecTest {
     void valuesOutsideTheLimitsAreRefused() {
         refused(spec -> spec.priority(11), "priority must be from -10 to 10, not 11");
         refused(spec -> spec.priority(-11), "priority must be from -10 to 10, not -11");
-        refused(spec -> spec.maxAttempts(0), "maxAttempts must be from 1 to 100, not 0");
-        refused(spec -> spec.maxAttempts(101), "maxAttempts must be from 1 to 100, not 101");
+        refused(spec -> spec.maxAttempts(0), "max attempts must be from 1 to 100, not 0");
+        refused(spec -> spec.maxAttempts(101), "max attempts must be from 1 to 100, not 101");
         refused(spec -> spec.delay(Duration.ofSeconds(-1)), "delay must not be negative");
-        refused(spec -> spec.delay(Duration.ofSeconds(1)).runAt(Instant.now()), "give runAt or a delay, not both");
+        refused(spec -> spec.delay(Duration.ofSeconds(1)).runAt(Instant.now()), "give a time to run at or a delay, not both");
+        refused(spec -> spec.runAt(Instant.MAX), "the time to run at must be from 1970 to 9999, not " + Instant.MAX);
+        refused(spec -> spec.runAt(Instant.EPOCH.minusNanos(1)),
+                "the time to run at must be from 1970 to 9999, not 1969-12-31T23:59:59.999999999Z");
         refused(spec -> spec.queue(" "), "queue must be 1 to 200 characters and not blank");
-        refused(spec -> spec.dedupeKey(""), "dedupeKey must be 1 to 200 characters and not blank");
-        refused(spec -> spec.enqueueKey("x".repeat(201)), "enqueueKey must be 1 to 200 characters and not blank");
-        refused(spec -> spec.serializationKey(""), "serializationKey must be 1 to 200 characters and not blank");
+        refused(spec -> spec.dedupeKey(""), "dedupe key must be 1 to 200 characters and not blank");
+        refused(spec -> spec.enqueueKey("x".repeat(201)), "enqueue key must be 1 to 200 characters and not blank");
+        refused(spec -> spec.serializationKey(""), "serialization key must be 1 to 200 characters and not blank");
         assertThatIllegalArgumentException().isThrownBy(() -> JobSpec.of("").build());
     }
 

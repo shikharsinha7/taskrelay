@@ -38,7 +38,7 @@ services:
       postgres -c shared_buffers=256MB -c max_connections=200
       -c log_lock_waits=on -c log_min_duration_statement=200
       -c idle_in_transaction_session_timeout=60000
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:5432:5432"]      # this machine only: the password is in this file
     volumes: ["pgdata:/var/lib/postgresql/data"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U relay_owner -d taskrelay"]
@@ -56,7 +56,9 @@ services:
     environment:
       <<: *app-environment
       JAVA_TOOL_OPTIONS: "-Xmx256m"
-    ports: ["8080:8080"]
+      # For this machine only, like the passwords. Anywhere else: TASKRELAY_API_TOKEN=... docker compose up
+      TASKRELAY_API_TOKEN: ${TASKRELAY_API_TOKEN:-local-dev-token}
+    ports: ["127.0.0.1:8080:8080"]
     mem_limit: 384m
 
   worker:
