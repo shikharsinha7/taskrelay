@@ -434,10 +434,28 @@ and long everywhere else, so a slow machine can't expire one by accident.
    `max_runtime`.
 5. **Concurrency tests.** 20,000 jobs and 16 workers, each job claimed once (W1.3); five keys, 300 jobs and 12 workers,
    no overlap; 16 threads enqueuing one key; three competing schedulers under each policy.
-6. **Chaos.** In the build: 12 workers, 3,000 jobs, a 1 s lease; per run of a handler about 2% vanish holding the claim,
-   2% stall past the lease, 5% fail. Once with each kind of handler, then all twelve queries. The transactional and
-   the idempotent handler must be clean; the plain one must be flagged. Nightly, and on demand: `scripts/chaos.sh`
-   against Compose, 100,000 jobs, four worker containers of five threads, `SIGKILL` at random, planted poison pills.
+6. **Chaos.** In the build (W4.1): 12 real workers, 3,000 jobs, a 1 s lease; per run of a handler about 2% vanish
+   holding the claim, 2% stall past the lease, 5% fail. Once with each kind of handler, then all twelve queries. The
+   transactional and the idempotent handler must be clean; the plain one must be flagged. Five things make the result
+   mean something:
+
+   - *A worker dies or freezes as a whole.* Each has one slot and reaches the database through a cable of its own. Cut,
+     no heartbeat gets through either, as in a process that hangs. Closed, PostgreSQL sees what it sees after a
+     `SIGKILL`: connections that end in the middle of a transaction.
+   - *The plan is known.* What happens to a run of a handler follows from the seed, the job and the attempt. So the
+     history can be compared with the plan: every planned crash has to end as `lease_expired` and every stall as
+     `fenced`, and there have to be some of each. The seed is printed, and `-Dchaos.seed=...` repeats the plan.
+   - *The jobs are counted.* No query can see a job that was deleted, so the ids in the table are compared with the ids
+     that were enqueued.
+   - *Producers and workers overlap.* A retried job goes to the end of the line. If all jobs were there from the start,
+     that would be the end of the run, and a zombie would hardly ever meet the worker that took its place.
+   - *One reaper never freezes*, like the one in the API's process. A frozen worker in this test sleeps until its job has
+     been taken away. Now and then all twelve were frozen at once, and nobody was left to do that: about one run in 25
+     hung for two minutes. In production it's the same: if every process with a reaper is silent, nothing is taken back.
+
+   Nightly, and on demand: `scripts/chaos.sh` against Compose, 100,000 jobs, four worker containers of five threads,
+   `SIGKILL` at random, planted poison pills. In the build, workers die where the test wants them to, inside a handler;
+   there they die anywhere.
 7. **Invariant queries** (W3.4). `scripts/verify.sql` is the plan's checked file with four changes. Every row begins
    with the name of its check, so the bare output says what is wrong. A database error ends psql with an error code,
    because otherwise "couldn't look" would read like "found nothing". `v_attempts_consistent` looks at every attempt

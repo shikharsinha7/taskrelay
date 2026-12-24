@@ -7,8 +7,8 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
+import java.util.HashSet;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * A network between the code under test and PostgreSQL that can go silent the way a real one does: connections stay open,
@@ -19,8 +19,9 @@ public final class Cable implements AutoCloseable {
     private final TestDatabase database;
     private final URI server;
     private final ServerSocket entrance;
-    private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
+    private final Set<Socket> sockets = new HashSet<>(); // guarded by this
     private boolean cut; // guarded by this
+    private boolean closed; // guarded by this
 
     private Cable(TestDatabase database) throws IOException {
         this.database = database;
@@ -56,17 +57,31 @@ public final class Cable implements AutoCloseable {
     }
 
     private void accept() {
-        try {
-            while (true) {
-                Socket near = entrance.accept();
-                Socket far = new Socket(server.getHost(), server.getPort());
-                sockets.add(near);
-                sockets.add(far);
-                Thread.ofVirtual().start(() -> forward(near, far));
-                Thread.ofVirtual().start(() -> forward(far, near));
+        while (!entrance.isClosed()) {
+            try {
+                connect(entrance.accept());
+            } catch (IOException e) {
+                // close() has ended it, or this one client has hung up already
             }
-        } catch (IOException e) {
-            // close() ends it
+        }
+    }
+
+    private void connect(Socket near) throws IOException {
+        Socket far = new Socket(server.getHost(), server.getPort());
+        keep(near);
+        keep(far);
+        Thread.ofVirtual().start(() -> forward(near, far));
+        Thread.ofVirtual().start(() -> forward(far, near));
+    }
+
+    /** A connection that was accepted just before close() must not outlive it. */
+    private synchronized void keep(Socket socket) throws IOException {
+        sockets.add(socket);
+        if (closed) {
+            socket.close();
+        } else {
+            // As the driver and PostgreSQL do. Without it, small messages wait for each other for up to 40 ms.
+            socket.setTcpNoDelay(true);
         }
     }
 
@@ -85,8 +100,10 @@ public final class Cable implements AutoCloseable {
         }
     }
 
+    /** Both ends of every connection notice, and there will be no new ones. What was held up may still arrive. */
     @Override
-    public void close() throws IOException {
+    public synchronized void close() throws IOException {
+        closed = true;
         entrance.close();
         mend();
         for (Socket socket : sockets) {

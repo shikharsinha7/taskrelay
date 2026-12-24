@@ -8,6 +8,7 @@ import io.github.shikharsinha7.taskrelay.background.Reaper;
 import io.github.shikharsinha7.taskrelay.support.TestDatabase;
 import io.github.shikharsinha7.taskrelay.support.TestQueue;
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -84,11 +85,27 @@ class PoisonPillTest {
     static final class DoomedWorker {
 
         public static void main(String[] arguments) {
+            Thread.ofPlatform().daemon().start(DoomedWorker::endWithTheTest);
             PGSimpleDataSource database = new PGSimpleDataSource();
             database.setUrl(arguments[0]);
             database.setUser(arguments[1]);
             database.setPassword(arguments[2]);
             Worker.on(database).queues(arguments[3]).handler("poison", job -> Runtime.getRuntime().halt(HALTED)).start();
+        }
+
+        /**
+         * If the test's JVM is killed, nobody stops this process. It would go on asking the same port for work, and one day
+         * another test would listen there. Standard input is a pipe from that JVM, and it ends with it.
+         */
+        private static void endWithTheTest() {
+            try {
+                while (System.in.read() >= 0) {
+                    // nobody writes
+                }
+            } catch (IOException e) {
+                // the same
+            }
+            Runtime.getRuntime().halt(1);
         }
     }
 }

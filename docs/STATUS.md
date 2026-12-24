@@ -1,13 +1,13 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W3.4 (invariant queries that can fail)   Last updated: 2026-12-23
+Project: TaskRelay   Step: W4.1 (chaos run in the build)   Last updated: 2026-12-24
 
 ## Checkpoint gates
 
 - [x] Design doc: schema, invariants, failure list (`docs/design.md`)
 - [x] Schema and statement tests (`schema/`, `statements/`) green on CI, run #3
 - [x] Core path implemented (code written with Claude; reviewed and committed by me)
-- [ ] Invariant queries green on CI, and each one seen failing on planted damage
+- [x] Invariant queries green on CI (runs #13 to #17), and each one seen failing on planted damage
 - [ ] Mutation checks: 0 of 11 mutants behave as predicted
 - [ ] Chaos run with real `SIGKILL`s clean on my laptop (100,000 jobs)
 - [ ] Benchmark table filled with my own laptop runs (date, config)
@@ -37,8 +37,8 @@ Project: TaskRelay   Step: W3.4 (invariant queries that can fail)   Last updated
 | W3.2 | `feat(worker): graceful shutdown releases unfinished jobs without burning attempts` | done |
 | W3.3 | `feat(dlq): replay dead jobs with a fresh budget and intact history` | done |
 | W3.4 | `test(invariants): verify queries plus corruption tests that prove they can fail` | done |
-| W4.1 | `test(chaos): in-process chaos run with transactional, plain and idempotent handlers` | next |
-| W4.2 | `test(mutants): token-less complete, fail and heartbeat, forgiving reaper and friends must be caught` | |
+| W4.1 | `test(chaos): in-process chaos run with transactional, plain and idempotent handlers` | done |
+| W4.2 | `test(mutants): token-less complete, fail and heartbeat, forgiving reaper and friends must be caught` | next |
 | W4.3 | `feat(api): enqueue, inspect, cancel and replay endpoints with problem+json errors` | |
 | W4.4 | `test(chaos): compose-based SIGKILL run with 100k jobs and poison pills`, then the tag `v0.1-core` | |
 | W5 | priorities, pause, cancel, serialization keys | |
@@ -122,13 +122,20 @@ Project: TaskRelay   Step: W3.4 (invariant queries that can fail)   Last updated
 | 2026-12-23 | Build sandbox | W3.4: 51 mutants of the queries (each condition, join and name, and psql's settings) | 51 of 51 caught |
 | 2026-12-23 | Build sandbox | W3.4: the statement mutants again after this week's changes, 83 now | 80 of 83 caught. The survivors are the three known ones from P4: two drop part of an `ORDER BY` that the index provides anyway, and one drops a status check that the token covers |
 | 2026-12-23 | Build sandbox | W3.4: Compose, 620 jobs of all four kinds; one worker killed with `SIGKILL`, the other stopped with `docker stop` while busy; then `scripts/verify.sql` through psql | 620 succeeded with 620 effects, 5 attempts `lease_expired`; the script printed nothing. After one effect had been doubled and five attempts reopened by hand, it printed those six jobs |
+| 2026-12-24 | GitHub Actions | CI runs #13 to #17 (W3.0 to W3.4) | green, all at the first attempt, 334 tests at the end. There is only the job `test` now, and it takes 1 min 58 s to 2 min 56 s |
+| 2026-12-24 | GitHub | W3.0 to W3.4 pushed; each commit compared with its snapshot | identical |
+| 2026-12-24 | Build sandbox | W4.1: `./mvnw verify` in a clean folder with an empty Maven cache | 337 tests green (325 in the core, 12 in the app) in 3 min 16 s, downloads included |
+| 2026-12-24 | Build sandbox | W4.1: `ChaosTest`: 12 workers, 3,000 jobs, a lease of 1 s, once with each kind of handler, one plan for all three | with each kind, 55 workers vanished holding their job, 51 stalled past their lease and 172 attempts failed. All 3,000 jobs were still there and succeeded. The transactional and the idempotent handler left 3,000 effects and no violation; the plain one 3,153 effects, reported by `v_effect_exactly_once` and by no other query |
+| 2026-12-24 | Build sandbox | W4.1: `ChaosTest` again and again: 15 times on an idle machine and 4 times with six busy loops on its two cores, after the last change to it | green every time, with not one lease lost that the plan hadn't foreseen |
+| 2026-12-24 | Build sandbox | W4.1: the same test with crashes or stalls switched off | red, as it should be: it checks that both really happened |
+| 2026-12-24 | Build sandbox | W4.1: the same test against five broken queues | a completion that deletes its job, the same for one job in a hundred, and a claim without the row lock: red. A reaper that steps over one job in ten: the run never ends. A reaper that takes healthy jobs away too: green, because the queue survives that and only wastes work; `ReapStatementTest` catches it |
+| 2026-12-24 | Build sandbox | W4.1: about one run in twenty hung, for two reasons | Neither was the queue's fault. First: the script that breaks the code on purpose had killed a test run after a timeout, but not the worker process that `PoisonPillTest` had started. It lived on, kept asking its old port for work, and joined a later run that got the same port. That process ends with its parent now. Second: by chance all twelve workers were frozen at once, each until somebody would take its job, and nobody was left to do that. The run has one more reaper now, as the API's process does. It used to hang in the first try of a shorter run with more stalls; now 102 of those in a row didn't |
 
 ## This step
 
-Done:      `scripts/verify.sql` asks twelve questions about a database, one for each thing that must never happen, and every
-           query has been seen to fail on damaged data. Week 3 is finished: the zombie test is green, a job that kills its
-           worker every time ends `dead`, and no query is untested.
-Next:      Week 4: W4.1, the chaos run in the build, with three kinds of handler and these queries at the end.
+Done:      Real workers now run through a chaos test on every push: crashes, stalls and failures in the middle of 3,000 jobs, with
+           each kind of handler. The invariant queries and the number of jobs decide whether it was right.
+Next:      W4.2: the plan's eleven mutants, kept in the repo as tests.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
