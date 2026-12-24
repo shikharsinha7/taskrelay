@@ -10,10 +10,11 @@ effect applied exactly once.
 keep their leases alive, retry failures, take over the jobs of a worker that died, and hand unfinished jobs back when
 they are shut down. Jobs can be enqueued, looked at, cancelled and replayed over HTTP. On every push, a chaos test lets
 some workers die and others freeze in the middle of their jobs, and eleven broken copies of the SQL have to be caught by
-the tests. The big run that kills whole processes at random, cron and the metrics are still to come. The queue is added
-one step at a time; [docs/STATUS.md](docs/STATUS.md) says where it is, and [docs/design.md](docs/design.md) is the
-design it follows. [docs/invariants.md](docs/invariants.md) lists what it guarantees, with the test behind each
-guarantee, and [docs/failure-modes.md](docs/failure-modes.md) what can go wrong and what happens then.
+the tests. A script does the same to whole containers, with `SIGKILL` and 100,000 jobs, every night. Cron, the metrics
+and the numbers from my own machine are still to come. The queue is added one step at a time;
+[docs/STATUS.md](docs/STATUS.md) says where it is, and [docs/design.md](docs/design.md) is the design it follows.
+[docs/invariants.md](docs/invariants.md) lists what it guarantees, with the test behind each guarantee, and
+[docs/failure-modes.md](docs/failure-modes.md) what can go wrong and what happens then.
 
 ## Run it
 
@@ -67,6 +68,20 @@ nothing:
 ```
 docker compose exec -T postgres psql -U relay_owner -d taskrelay -At < scripts/verify.sql
 ```
+
+## Kill it at random
+
+`scripts/chaos.sh` starts four workers of its own and gives them 100,000 jobs. At 20 random moments it kills one of
+them with `SIGKILL`, always one that is busy. Five more jobs are poison pills, which end the JVM that runs them. When
+all is over, it counts the jobs, runs the twelve queries, and ends with exit code 1 if anything is wrong:
+
+```
+./scripts/chaos.sh
+./scripts/chaos.sh --jobs 5000 --kills 4                          # a small one
+./scripts/chaos.sh --jobs 5000 --kills 4 --handler effect_plain   # has to fail: this handler isn't protected
+```
+
+It doesn't touch the database that `docker compose up` uses.
 
 ## Run the tests
 

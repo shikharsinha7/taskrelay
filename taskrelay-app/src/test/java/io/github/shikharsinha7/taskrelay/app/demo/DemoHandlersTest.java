@@ -59,6 +59,20 @@ class DemoHandlersTest {
         assertThat(effects("effects_idem", job.jobId())).isEqualTo(1);
     }
 
+    /** The chaos run asks for this, so that a kill lands between the work and its completion. */
+    @Test
+    void theRestOfTheWorkTakesAsLongAsThePayloadSays() throws Exception {
+        long id = new JobClient(dataSource).enqueue(JobSpec.of("effect").payload("{\"work_ms\": 700}").build()).jobId();
+
+        try (Worker _ = new DemoHandlers(dataSource).registerWith(Worker.on(dataSource)).start()) {
+            await().untilAsserted(() -> assertThat(jdbc.sql("SELECT status FROM jobs WHERE id = ?").param(id)
+                    .query(String.class).single()).isEqualTo("succeeded"));
+        }
+
+        assertThat(jdbc.sql("SELECT extract(epoch FROM finished_at - started_at) FROM jobs WHERE id = ?").param(id)
+                .query(Double.class).single()).isGreaterThanOrEqualTo(0.7);
+    }
+
     private static long effects(String table, long jobId) {
         return jdbc.sql("SELECT count(*) FROM " + table + " WHERE job_id = ?").param(jobId).query(Long.class).single();
     }

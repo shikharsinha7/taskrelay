@@ -23,7 +23,8 @@ public final class DemoHandlers {
                 SlowEffectHandler.TYPE, new SlowEffectHandler());
         plain = Map.of(
                 PlainEffectHandler.TYPE, new PlainEffectHandler(dataSource),
-                IdempotentEffectHandler.TYPE, new IdempotentEffectHandler(dataSource));
+                IdempotentEffectHandler.TYPE, new IdempotentEffectHandler(dataSource),
+                PoisonHandler.TYPE, new PoisonHandler());
     }
 
     public Worker.Builder registerWith(Worker.Builder worker) {

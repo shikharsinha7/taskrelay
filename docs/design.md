@@ -493,9 +493,33 @@ and long everywhere else, so a slow machine can't expire one by accident.
      been taken away. Now and then all twelve were frozen at once, and nobody was left to do that: about one run in 25
      hung for two minutes. In production it's the same: if every process with a reaper is silent, nothing is taken back.
 
-   Nightly, and on demand: `scripts/chaos.sh` against Compose, 100,000 jobs, four worker containers of five threads,
-   `SIGKILL` at random, planted poison pills. In the build, workers die where the test wants them to, inside a handler;
-   there they die anywhere.
+   Every night, and on demand (W4.4): `scripts/chaos.sh` against Compose, with 100,000 jobs, four worker containers of
+   five threads, 20 `SIGKILL`s and five poison pills. In the build, workers die where the test wants them to, inside a
+   handler; here they are killed from outside, wherever they happen to be. Again it takes some care for the result to
+   mean something. Most of it wasn't in the plan's sketch:
+
+   - *Kills follow the work, not the clock.* The sketch killed a random worker every 20 to 60 seconds. A fast machine
+     is done with short jobs long before the last of those kills, and they hit workers with nothing to do. Here each
+     kill waits until a certain number of jobs are done, a random one, and picks a worker that has jobs running.
+   - *The hits are counted*, right after each kill and again at the end: how many attempts of the killed workers never
+     came to an end of their own. If it's none, the run fails, because it has proved nothing.
+   - *A kill lands between the work and its completion.* The handlers go on for 20 ms after their `INSERT`. So a
+     killed worker has usually done the work and not said so, and its transaction has to take the work back.
+   - *Poison pills come in the middle, with a higher priority.* A job that is tried again goes to the end of the line.
+     Without the priority, a pill's second and third attempts would come after everything else, and kill workers that
+     are idle.
+   - *A dead worker is replaced by a new container*, not started again. The container's id is part of the worker's
+     name, so a new one isn't taken for its predecessor when the hits are counted.
+   - *It counts as well as asks.* Every job has to be there, all pills have to be dead after three attempts, and
+     nothing else may be. Then `verify.sql`: a row is a failure, and so is an error. Both halves are needed. Against a
+     reaper that gives up on a job after its first lost worker, all twelve queries were content, since a dead job with
+     a reason is a valid end; only the count was wrong.
+   - *It has a database of its own*, in a Compose project of its own. The sketch put its jobs into whatever database
+     `docker compose up` was using. After a run that wasn't clean the database is kept, and the next run doesn't start
+     until it's told to delete it.
+
+   It has been seen going red. With `--handler effect_plain` it has to, because that handler's work isn't protected.
+   `--sabotage` runs any SQL just before the checks, such as deleting one job in 100,000.
 7. **Invariant queries** (W3.4). `scripts/verify.sql` is the plan's checked file with four changes. Every row begins
    with the name of its check, so the bare output says what is wrong. A database error ends psql with an error code,
    because otherwise "couldn't look" would read like "found nothing". `v_attempts_consistent` looks at every attempt

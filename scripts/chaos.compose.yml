@@ -1,0 +1,7 @@
+# On top of docker-compose.yml, for scripts/chaos.sh only. Nothing is published, so the run doesn't get in the way of a stack that
+# is up already. The script talks to PostgreSQL inside its container.
+services:
+  postgres:
+    ports: !reset []
+  api:
+    ports: !reset []

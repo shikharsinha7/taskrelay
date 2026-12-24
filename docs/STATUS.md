@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W4.3 (HTTP API)   Last updated: 2026-12-24
+Project: TaskRelay   Step: W4.4 (SIGKILL run and nightly workflow)   Last updated: 2026-12-24
 
 ## Checkpoint gates
 
@@ -40,7 +40,8 @@ Project: TaskRelay   Step: W4.3 (HTTP API)   Last updated: 2026-12-24
 | W4.1 | `test(chaos): in-process chaos run with transactional, plain and idempotent handlers` | done |
 | W4.2 | `test(mutants): token-less complete, fail and heartbeat, forgiving reaper and friends must be caught` | done |
 | W4.3 | `feat(api): enqueue, inspect, cancel and replay endpoints with problem+json errors` | done |
-| W4.4 | `test(chaos): compose-based SIGKILL run with 100k jobs and poison pills`, then the tag `v0.1-core` | next |
+| W4.4 | `test(chaos): compose-based SIGKILL run with 100k jobs and poison pills` | done |
+| W4.5 | `docs: chaos run on my own laptop` (not in the plan), then the tag `v0.1-core` | next |
 | W5 | priorities, pause, serialization keys (cancel came with W4.3) | |
 | W6 | cron schedules, missed runs, daylight saving | |
 | W7 | metrics and dashboard, `max_runtime`, retention | |
@@ -141,14 +142,19 @@ Project: TaskRelay   Step: W4.3 (HTTP API)   Last updated: 2026-12-24
 | 2026-12-24 | Build sandbox | W4.3: the statement mutants again, 83 now | 80 of 83 caught, two of them because the tests hang. The same three survivors as ever |
 | 2026-12-24 | Build sandbox | W4.3: `list_jobs` with 1,000,000 finished jobs | a page, or the dead ones: under 1 ms. 50 queued ones: the whole table is read, 70 to 80 ms. Left as it is, see design.md |
 | 2026-12-24 | Build sandbox | W4.3: the requests of the README against `docker compose up`: enqueue, the same again with its key, look, list, cancel, replay, no token | as described. A worker killed with `SIGKILL` while it had 5 of 20 jobs: they show two attempts, `lease_expired` and `succeeded`, and `scripts/verify.sql` prints nothing |
+| 2026-12-24 | Build sandbox | W4.4: `./mvnw verify` in a clean folder with an empty Maven cache | 493 tests green (383 in the core, 110 in the app) in 4 min 14 s |
+| 2026-12-24 | Build sandbox | W4.4: `scripts/chaos.sh` with its defaults: 100,000 jobs, 4 workers of 5 threads, 20 kills, 5 poison pills | clean, twice. The kills hit 88 and 85 running jobs, the pills ended 14 and 15 more workers, and 145 and 152 attempts ended as `lease_expired`. Each time all 100,000 jobs succeeded with 100,000 effects, the five pills were dead after three attempts, and `verify.sql` printed nothing. 406 s and 314 s on two cores |
+| 2026-12-24 | Build sandbox | W4.4: the same script, smaller, with `--handler effect_plain` | red: `v_effect_exactly_once` for 7 jobs, after 3 kills that hit 8 running jobs |
+| 2026-12-24 | Build sandbox | W4.4: the same with one job deleted, one job turned `dead`, and the view `effects` dropped just before the checks | red each time, and it names the reason. An error in `verify.sql` counts as one |
+| 2026-12-24 | Build sandbox | W4.4: the same with three broken queues: a reaper that leaves attempts open, one that finds nothing, and one that gives up on a job after its first lost worker | red each time. The last one satisfies all twelve queries, because a dead job with a reason is a valid end; only the script's own count notices it |
+| 2026-12-24 | Build sandbox | W4.4: 100 jobs that take no time, and 5 kills | red: "no kill hit a running job, so this run proves nothing" |
 
 ## This step
 
-Done:      Jobs can be enqueued, looked at, listed, cancelled and replayed over HTTP, one at a time or many. Every error is a
-           problem+json document with a code, and every code has been seen in a test over real HTTP. Without a configured token
-           every request is refused.
-Next:      W4.4: worker containers killed with `SIGKILL` while they work through 100,000 jobs.
+Done:      `scripts/chaos.sh` kills busy worker containers with `SIGKILL` until 100,000 jobs are done, and decides whether it was
+           right. GitHub Actions runs it every night, or by hand.
+Next:      The full suite and the 100,000 jobs on my laptop. Its numbers go into the README, and then comes the tag `v0.1-core`.
 Blocked:   Nothing.
-Not run yet: CI for this commit.
+Not run yet: CI for this commit; the nightly workflow (it can be started once this is on `main`); anything on my laptop.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
            concurrency limits per type, LedgerCore's webhooks on TaskRelay).

@@ -22,12 +22,13 @@ public final class IdempotentEffectHandler implements JobHandler {
     }
 
     @Override
-    public void handle(JobContext job) throws SQLException {
+    public void handle(JobContext job) throws SQLException, InterruptedException {
         try (Connection connection = dataSource.getConnection();
                 PreparedStatement insert = connection.prepareStatement(
                         "INSERT INTO effects_idem (job_id) VALUES (?) ON CONFLICT (job_id) DO NOTHING")) {
             insert.setLong(1, job.jobId());
             insert.executeUpdate();
         }
+        RestOfTheWork.of(job);
     }
 }

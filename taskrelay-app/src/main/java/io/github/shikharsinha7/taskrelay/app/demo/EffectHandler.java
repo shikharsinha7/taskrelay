@@ -12,10 +12,11 @@ public final class EffectHandler implements TransactionalJobHandler {
     public static final String TYPE = "effect";
 
     @Override
-    public void handle(JobContext job, Connection transaction) throws SQLException {
+    public void handle(JobContext job, Connection transaction) throws SQLException, InterruptedException {
         try (PreparedStatement insert = transaction.prepareStatement("INSERT INTO effects_txn (job_id) VALUES (?)")) {
             insert.setLong(1, job.jobId());
             insert.executeUpdate();
         }
+        RestOfTheWork.of(job);
     }
 }

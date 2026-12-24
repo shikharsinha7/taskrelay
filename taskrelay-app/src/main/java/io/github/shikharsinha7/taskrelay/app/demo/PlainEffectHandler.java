@@ -22,11 +22,12 @@ public final class PlainEffectHandler implements JobHandler {
     }
 
     @Override
-    public void handle(JobContext job) throws SQLException {
+    public void handle(JobContext job) throws SQLException, InterruptedException {
         try (Connection connection = dataSource.getConnection();
                 PreparedStatement insert = connection.prepareStatement("INSERT INTO effects_plain (job_id) VALUES (?)")) {
             insert.setLong(1, job.jobId());
             insert.executeUpdate();
         }
+        RestOfTheWork.of(job);
     }
 }
