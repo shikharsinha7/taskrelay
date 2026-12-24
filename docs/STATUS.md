@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W4.4 (SIGKILL run and nightly workflow)   Last updated: 2026-12-24
+Project: TaskRelay   Step: W4.5 (the chaos script counts right)   Last updated: 2026-12-24
 
 ## Checkpoint gates
 
@@ -41,7 +41,8 @@ Project: TaskRelay   Step: W4.4 (SIGKILL run and nightly workflow)   Last update
 | W4.2 | `test(mutants): token-less complete, fail and heartbeat, forgiving reaper and friends must be caught` | done |
 | W4.3 | `feat(api): enqueue, inspect, cancel and replay endpoints with problem+json errors` | done |
 | W4.4 | `test(chaos): compose-based SIGKILL run with 100k jobs and poison pills` | done |
-| W4.5 | `docs: chaos run on my own laptop` (not in the plan), then the tag `v0.1-core` | next |
+| W4.5 | `fix(chaos): never start a dead worker container again, so the hits are counted right` (not in the plan) | done |
+| W4.6 | `docs: chaos run on my own laptop` (not in the plan), then the tag `v0.1-core` | next |
 | W5 | priorities, pause, serialization keys (cancel came with W4.3) | |
 | W6 | cron schedules, missed runs, daylight saving | |
 | W7 | metrics and dashboard, `max_runtime`, retention | |
@@ -148,13 +149,18 @@ Project: TaskRelay   Step: W4.4 (SIGKILL run and nightly workflow)   Last update
 | 2026-12-24 | Build sandbox | W4.4: the same with one job deleted, one job turned `dead`, and the view `effects` dropped just before the checks | red each time, and it names the reason. An error in `verify.sql` counts as one |
 | 2026-12-24 | Build sandbox | W4.4: the same with three broken queues: a reaper that leaves attempts open, one that finds nothing, and one that gives up on a job after its first lost worker | red each time. The last one satisfies all twelve queries, because a dead job with a reason is a valid end; only the script's own count notices it |
 | 2026-12-24 | Build sandbox | W4.4: 100 jobs that take no time, and 5 kills | red: "no kill hit a running job, so this run proves nothing" |
+| 2026-12-24 | GitHub Actions | CI runs #18 to #21 (W4.1 to W4.4) | green, 3 min 54 s to 4 min 52 s |
+| 2026-12-24 | GitHub | W4.1 to W4.4 pushed; each commit compared with its snapshot | identical |
+| 2026-12-24 | Build sandbox | W4.5: the kill lines of a 100,000-job run added up, against the total in its summary | in three of four such runs, one of them on my laptop, the total was 4 or 5 too high. One worker container had died of a poison pill, and `docker compose up` had started it again before the script could replace it. When it was killed later, the jobs it had lost to the pill were counted as hits of the kill. The verdict never depended on that number |
+| 2026-12-24 | Build sandbox | W4.5: a dead container that nobody has removed yet, and then the old and the new command | the old one starts it again, the new one leaves it alone |
+| 2026-12-24 | Build sandbox | W4.5: `scripts/chaos.sh` with its defaults, and once with `--handler effect_plain` | three full runs, all clean: 75, 85 and 71 jobs hit, and each time the lines add up to the total. With the plain handler, 5,000 jobs and 4 kills: red, as it has to be, with 28 violations of `v_effect_exactly_once` |
 
 ## This step
 
-Done:      `scripts/chaos.sh` kills busy worker containers with `SIGKILL` until 100,000 jobs are done, and decides whether it was
-           right. GitHub Actions runs it every night, or by hand.
-Next:      The full suite and the 100,000 jobs on my laptop. Its numbers go into the README, and then comes the tag `v0.1-core`.
+Done:      A worker container has only one life in `scripts/chaos.sh` now, so the number of jobs hit by the kills is right. If it
+           ever isn't, the summary says so.
+Next:      W4.6: the numbers from my laptop.
 Blocked:   Nothing.
-Not run yet: CI for this commit; the nightly workflow (it can be started once this is on `main`); anything on my laptop.
+Not run yet: CI for this commit; the nightly workflow.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
            concurrency limits per type, LedgerCore's webhooks on TaskRelay).

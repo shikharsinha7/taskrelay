@@ -509,7 +509,9 @@ and long everywhere else, so a slow machine can't expire one by accident.
      Without the priority, a pill's second and third attempts would come after everything else, and kill workers that
      are idle.
    - *A dead worker is replaced by a new container*, not started again. The container's id is part of the worker's
-     name, so a new one isn't taken for its predecessor when the hits are counted.
+     name, so a new one isn't taken for its predecessor when the hits are counted. The first version left the starting
+     to Compose, which now and then brought a dead container back to life. When that one was killed later, the jobs it
+     had lost to a poison pill were counted as hits of the kill.
    - *It counts as well as asks.* Every job has to be there, all pills have to be dead after three attempts, and
      nothing else may be. Then `verify.sql`: a row is a failure, and so is an error. Both halves are needed. Against a
      reaper that gives up on a job after its first lost worker, all twelve queries were content, since a dead job with

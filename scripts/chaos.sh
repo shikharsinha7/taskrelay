@@ -107,7 +107,8 @@ sql "INSERT INTO jobs (queue, type, payload, max_attempts)
 # ---------------------------------------------------------------- 2. kill, replace, repeat, until every job is over
 
 # A dead container is replaced and not started again. A new one has a new id, which is the first part of its workers' names, so
-# nobody mistakes the jobs its predecessor has left behind for its own.
+# nobody mistakes the jobs its predecessor has left behind for its own. That's also why Compose may only create containers here: left
+# to start them, it would start one again that has died since we looked.
 fill_up() {
   local dead
   dead=$(workers -a --filter status=exited --filter status=dead)
@@ -116,8 +117,11 @@ fill_up() {
     xargs docker rm -f <<<"$dead" >/dev/null
   fi
   if (($(workers | wc -l) < WORKERS)); then
-    compose up -d --no-deps --no-build --no-recreate --scale "worker=$WORKERS" worker >/dev/null 2>&1 ||
-      say "a worker didn't start, trying again"
+    if compose up --no-start --no-deps --no-build --no-recreate --scale "worker=$WORKERS" worker >/dev/null 2>&1; then
+      workers -a --filter status=created | xargs -r docker start >/dev/null || say "a worker didn't start, trying again"
+    else
+      say "a worker couldn't be created, trying again"
+    fi
   fi
 }
 
@@ -152,11 +156,11 @@ kill_a_busy_one() {
   docker kill -s SIGKILL "$victim" >/dev/null 2>&1 || return 0 # a poison pill was faster
   docker rm "$victim" >/dev/null
   hit=$(sql "SELECT count(*) FROM jobs WHERE status = 'running' AND split_part(worker_id, ':', 1) = '$victim'")
-  kills=$((kills + 1)) victims+=", '$victim'"
+  kills=$((kills + 1)) seen=$((seen + hit)) victims+=", '$victim'"
   say "kill $kills of $KILLS: worker $victim, with $hit jobs running. $finished jobs are done"
 }
 
-kills=0 planted=0 deaths=0 victims='' finished=0 left=$JOBS
+kills=0 seen=0 planted=0 deaths=0 victims='' finished=0 left=$JOBS
 say "starting $WORKERS workers. Seed $SEED"
 SECONDS=0 last_word=0 last_end=0
 while ((left > 0 || planted < POISON)); do
@@ -232,6 +236,7 @@ version=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
   echo "Jobs:         $(sql "SELECT string_agg(n || ' ' || type || ' ' || status, ', ' ORDER BY n DESC)
                              FROM (SELECT type, status, count(*) AS n FROM jobs GROUP BY 1, 2) AS t"); enqueued $JOBS + $POISON"
   echo "Kills:        $kills SIGKILLs hit $hit running jobs; $deaths more workers died by themselves, of which the poison pills explain up to $((3 * POISON))"
+  [[ $hit == "$seen" ]] || echo "              (right after the kills it was $seen; if that's far off, something is wrong with this script)"
   echo "Attempts:     $(sql "SELECT string_agg(n || ' ' || outcome, ', ' ORDER BY n DESC)
                              FROM (SELECT coalesce(outcome, 'open') AS outcome, count(*) AS n FROM job_attempts GROUP BY 1) AS t")"
   echo "Effects:      $(sql "SELECT count(*) || ' for ' || count(DISTINCT job_id) || ' different jobs' FROM effects")"
