@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W5.1 (queue settings, pause and resume)   Last updated: 2026-12-25
+Project: TaskRelay   Step: W5.2 (the claim and delayed jobs in front)   Last updated: 2026-12-25
 
 ## Checkpoint gates
 
@@ -44,8 +44,8 @@ Project: TaskRelay   Step: W5.1 (queue settings, pause and resume)   Last update
 | W4.5 | `fix(chaos): never start a dead worker container again, so the hits are counted right` (not in the plan) | done |
 | W4.6 | `docs: chaos run on my own laptop` (not in the plan), then the tag `v0.1-core` | done |
 | W5.1 | `feat(queue): queue settings, pause and resume` | done |
-| W5.2 | `perf(claim): visit one priority after the other, and plan the claim once` (not in the plan) | next |
-| W5.3 | `test(keys): five keys, twelve workers, no overlapping executions` | |
+| W5.2 | `perf(claim): visit one priority after the other, and plan the claim once` (not in the plan) | done |
+| W5.3 | `test(keys): five keys, twelve workers, no overlapping executions` | next |
 | W6 | cron schedules, missed runs, daylight saving | |
 | W7 | metrics and dashboard, `max_runtime`, retention | |
 | W8 | benchmarks, bloat experiment, README and docs; tag `v1.0` | |
@@ -169,12 +169,19 @@ Project: TaskRelay   Step: W5.1 (queue settings, pause and resume)   Last update
 | 2026-12-25 | Build sandbox | W5.1: twelve workers with one slot each and 600 jobs of 21 priorities, seven times | 21 to 49 of the 600 jobs started before a more urgent one, and never before more than 5 of them. 11 is what the test allows, because that is what's guaranteed |
 | 2026-12-25 | Build sandbox | W5.1: the new tests with six busy loops on the two cores, 8 times | green. In the first complete build, one was red: jobs with and without a key didn't take turns at the start. The test resumed the queue while its worker was in the middle of a look: the plain claim still saw the pause, the keyed one didn't, and then it was the keyed jobs' turn anyway. The worker was right, and the test starts it after the jobs now |
 | 2026-12-25 | Build sandbox | W5.1: both claims with 100,000 delayed jobs of a higher priority in front of 100,000 ready ones | `claim_batch` 5.6 ms instead of 1.0, `claim_keyed` 4.4 instead of 0.5. Twelve clients get through 1,000 to 1,400 jobs/s instead of 3,100 without keys, and 350 to 400 instead of 2,000 with keys. With a million in front, both claims take 40 ms. With delayed jobs of the same priority nothing changes. Worth fixing, see design.md, section 9 |
+| 2026-12-25 | Build sandbox | W5.2: `./mvnw verify` in a clean folder with an empty Maven cache | 561 tests green (432 in the core, 129 in the app) in 4 min 44 s, downloads included. The first try was red: `MutantsTest` hung on M11, a claim that waits for locked rows, because one of the new tests had no limit for that wait. My own mutant run had shown a timeout there, and I had counted it as caught. Both new tests have a `lock_timeout` now |
+| 2026-12-25 | Build sandbox | W5.2: both claims before and after, in turns on one database, with 100,000 ready jobs | `claim_batch` for 5 jobs: 0.83 ms before, 0.67 after; for 1 job: 0.71 and 0.52. `claim_keyed`: 0.49 and 0.53, so it's 0.04 ms slower. With 100,000 delayed jobs of a higher priority in front: 4.4 and 0.65, 3.5 and 0.55. With a million: 46 and 0.87, 49 and 0.77 |
+| 2026-12-25 | Build sandbox | W5.2: twelve clients at once, before and after | normal queue: the same, within the noise. With 100,000 delayed jobs in front: 800 to 1,200 jobs/s before and 2,600 to 3,200 after without keys, 310 to 370 and 1,400 to 1,600 with keys |
+| 2026-12-25 | Build sandbox | W5.2: why "before" isn't what W5.1 measured (5.6 and 4.4 ms) | the sandbox is faster in one hour than in another. So only numbers from the same run are compared, and there the two versions took turns |
+| 2026-12-25 | Build sandbox | W5.2: enqueueing | not measured again: its statement, the table and the indexes are the same as before |
+| 2026-12-25 | Build sandbox | W5.2: a plan made while the table was tiny, and then 100,000 jobs at once | 7 to 50 ms per claim until autovacuum's next look at the table, within a minute. That was so before too. On a new database that has never been analyzed, claims without a key got worse for that minute: 7.5 ms instead of 0.64. An open question in design.md, section 9, for week 8 |
+| 2026-12-25 | Build sandbox | W5.2: 72 mutants of the two claims and of what lets them be planned once | 70 of 72 caught. The 2 survivors are known since P4: without `id` in the `ORDER BY` the index returns the same order anyway. The mutants of one claim at a time showed that nobody tested the keyed claim's token, its `started_at`, the length of its lease and which rows it locks. Two tests more |
+| 2026-12-25 | Build sandbox | W5.2: `scripts/chaos.sh --jobs 20000 --kills 8` | clean. 8 kills hit 31 running jobs, 88 attempts ended with their worker, 20,000 effects for 20,000 jobs |
 
 ## This step
 
-Done:      Queues can be listed, created, changed, paused and resumed over HTTP and from Java. What a pause guarantees, what it
-           doesn't, and what a priority is worth with one slot and with twelve is written down and tested.
-Next:      W5.2: the claim walks past delayed jobs of a higher priority. With 100,000 of them it takes five to nine times as long.
+Done:      Delayed jobs of a higher priority don't slow the claim any more, however many there are.
+Next:      W5.3: serialization keys with twelve workers, in the chaos runs, and with a worker that freezes.
 Blocked:   Nothing.
 Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,

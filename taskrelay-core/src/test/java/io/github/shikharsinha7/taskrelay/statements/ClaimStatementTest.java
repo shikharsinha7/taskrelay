@@ -10,6 +10,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AutoClose;
@@ -57,6 +58,46 @@ class ClaimStatementTest {
         assertThat(queue.claim("w", 3)).hasSize(3);
         assertThat(queue.claim("w", 3)).hasSize(2);
         assertThat(queue.claim("w", 3)).isEmpty();
+    }
+
+    /** The claim looks at one priority after the other. The batch is for all of them together, and an empty one is no end. */
+    @Test
+    void whatOnePriorityCannotFillComesFromTheNext() throws SQLException {
+        long low = queue.enqueue(Map.of("priority", -3));
+        long[] middle = {queue.enqueue(), queue.enqueue(), queue.enqueue()};
+        queue.enqueue(Map.of("priority", 4, "run_at", Instant.now().plusSeconds(3600)));
+        long[] high = {queue.enqueue(Map.of("priority", 7)), queue.enqueue(Map.of("priority", 7))};
+        queue.enqueue(Map.of("priority", 7, "run_at", Instant.now().plusSeconds(3600)));
+
+        assertThat(queue.claim("w", 4)).extracting(Claim::id).containsExactly(high[0], high[1], middle[0], middle[1]);
+        assertThat(queue.claim("w", 4)).extracting(Claim::id).containsExactly(middle[2], low);
+    }
+
+    /** JobSpec allows -10 to 10, but the column can hold more. A job that somebody puts in with SQL must not be overlooked. */
+    @Test
+    void everyPriorityThatTheColumnCanHoldIsFound() throws SQLException {
+        List<Long> jobs = new ArrayList<>();
+        for (int priority : List.of(32767, 11, 0, -11, -32768)) {
+            jobs.add(queue.enqueue(Map.of("priority", priority)));
+        }
+
+        assertThat(queue.claim("w", 10)).extracting(Claim::id).containsExactlyElementsOf(jobs);
+    }
+
+    /** Whatever a claim has locked is invisible to the others until it commits, so it must not lock more than it takes. */
+    @Test
+    void aClaimLocksOnlyTheJobsItTakes() throws SQLException {
+        for (int priority : List.of(5, 5, 0, 0, 0)) {
+            queue.enqueue(Map.of("priority", priority));
+        }
+        try (Connection slow = queue.connect()) {
+            slow.setAutoCommit(false);
+            assertThat(queue.claim(slow, "slow", 3)).hasSize(3);
+
+            queue.execute("SET lock_timeout = '1s'");
+            assertThat(queue.claim("quick", 10)).hasSize(2);
+            slow.commit();
+        }
     }
 
     @Test

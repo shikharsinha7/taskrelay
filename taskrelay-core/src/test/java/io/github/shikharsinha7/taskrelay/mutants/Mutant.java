@@ -17,7 +17,7 @@ enum Mutant {
     M7("the claim writes no attempt row", "claim_batch",
             "SELECT id, attempts, :worker_id, lease_token FROM claimed", "SELECT id, attempts, :worker_id, lease_token FROM claimed WHERE FALSE"),
     M8("a release uses up the attempt", "release_lease", "attempts = attempts - 1", "attempts = attempts"),
-    M9("the claim ignores run_at", "claim_batch", " AND run_at <= now()", ""),
+    M9("the claim ignores run_at", "claim_batch", " AND j.run_at <= now()", ""),
     M10("the claim ignores a paused queue", "claim_batch", " AND NOT paused", ""),
     M11("the claim waits for locked rows", "claim_batch", "FOR NO KEY UPDATE SKIP LOCKED", "FOR NO KEY UPDATE");
 

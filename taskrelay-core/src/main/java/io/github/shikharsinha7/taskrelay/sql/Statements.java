@@ -15,9 +15,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * statements.sql as Java methods, one per statement: the parameters and the result of each, and nothing else. What to do
@@ -27,6 +29,7 @@ public final class Statements {
 
     private final SqlFile sql;
     private final Duration limit; // zero: none
+    private final Map<Integer, SqlStatement> claimsBySize = new ConcurrentHashMap<>();
 
     public Statements() {
         this(SqlFile.load("statements.sql"));
@@ -91,11 +94,11 @@ public final class Statements {
     /** Up to {@code batch} ready jobs without a serialization key, now this worker's, in the order they were due. */
     public List<ClaimedJob> claimBatch(Connection connection, String queue, String workerId, int batch)
             throws SQLException {
+        SqlStatement claim = claimsBySize.computeIfAbsent(batch, size -> sql.get("claim_batch").with("batch", size));
         long sentAt = System.nanoTime();
-        return query("claim_batch", connection)
+        return claim.on(connection).limit(limit)
                 .set("queue", queue)
                 .set("worker_id", workerId)
-                .set("batch", batch)
                 .list(row -> claimedJob(queue, sentAt, row));
     }
 

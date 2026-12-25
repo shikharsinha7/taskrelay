@@ -2,6 +2,7 @@ package io.github.shikharsinha7.taskrelay.sql;
 
 import java.sql.Connection;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -28,6 +29,33 @@ public record SqlStatement(String name, String jdbcSql, List<String> parameters)
             return token.group().startsWith("--") ? "" : Matcher.quoteReplacement(token.group());
         });
         return new SqlStatement(name, "/* " + name + " */ " + jdbcSql.strip(), List.copyOf(parameters));
+    }
+
+    /** What the first pattern has left of a statement: strings, which may have a question mark in them, and the parameters. */
+    private static final Pattern STRING_OR_PARAMETER = Pattern.compile("'(?:[^']|'')*'|\\?");
+
+    /**
+     * The same statement with a number written into its text in place of a parameter.
+     *
+     * <p>This is for a LIMIT. PostgreSQL can plan a statement once and keep the plan, but only if the plan is as good as one that knows
+     * the parameters. With an unknown LIMIT it has to assume that a tenth of all rows are wanted. So it would plan the statement again
+     * each time, and for the claim that takes longer than finding the jobs.
+     */
+    SqlStatement with(String parameter, int number) {
+        Iterator<String> names = parameters.iterator();
+        List<String> left = new ArrayList<>();
+        String text = STRING_OR_PARAMETER.matcher(jdbcSql).replaceAll(found -> {
+            if (!found.group().equals("?")) {
+                return Matcher.quoteReplacement(found.group());
+            }
+            String name = names.next();
+            if (name.equals(parameter)) {
+                return Integer.toString(number);
+            }
+            left.add(name);
+            return "?";
+        });
+        return new SqlStatement(name, text, List.copyOf(left));
     }
 
     /** Ready to run on this connection, in whatever transaction it is in. */

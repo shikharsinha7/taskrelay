@@ -23,62 +23,90 @@ FROM jobs WHERE queue = :queue AND enqueue_key = :enqueue_key;
 SELECT id FROM jobs WHERE queue = :queue AND dedupe_key = :dedupe_key AND status IN ('queued', 'running');
 
 -- name: claim_batch
--- Claim up to :batch ready jobs that have NO serialization key. One statement, one short transaction.
+-- Claim up to :batch ready jobs that have NO serialization key. One statement, one short transaction. The workers send
+-- :batch as part of the text, so that PostgreSQL can keep the plan (SqlStatement.with).
 -- SKIP LOCKED: workers claiming at the same moment take different rows instead of waiting for each other.
 -- NO KEY: see "reap".
 -- The lease length comes from the queue's row, so there is one place to change it and no copy to go stale. A paused
--- queue has no settings here, and so nothing to claim.
-WITH settings AS (
+-- queue has no settings here, so there are no levels and nothing to claim.
+-- levels: the priorities that waiting jobs have, highest first, each found with one step into the index. Within a level the
+-- index is ordered by run_at, so the ready jobs come first and the look ends at the first one that isn't. A single
+-- ORDER BY priority DESC, run_at reads the same, but it walks past every delayed job of a higher priority: with 100,000
+-- of them, 780 pages for each claim. It begins above the highest SMALLINT.
+-- The levels come out of the recursion one at a time and only as long as jobs are missing, and "ready" is run once for
+-- each of them, so their order is the order of the jobs, and no job is locked that isn't claimed.
+WITH RECURSIVE settings AS (
   SELECT lease_seconds FROM queues WHERE name = :queue AND NOT paused
+), levels AS (
+  SELECT 32768 AS priority FROM settings
+  UNION ALL
+  SELECT (SELECT j.priority FROM jobs j
+          WHERE j.queue = :queue AND j.status = 'queued' AND j.serialization_key IS NULL AND j.priority < l.priority
+          ORDER BY j.priority DESC LIMIT 1)
+  FROM levels l WHERE l.priority IS NOT NULL
 ), picked AS (
-  SELECT id FROM jobs
-  WHERE queue = :queue AND status = 'queued' AND run_at <= now() AND serialization_key IS NULL
-    AND EXISTS (SELECT 1 FROM settings)
-  ORDER BY priority DESC, run_at, id
+  SELECT ready.id FROM levels l CROSS JOIN LATERAL (
+    SELECT j.id FROM jobs j
+    WHERE j.queue = :queue AND j.status = 'queued' AND j.serialization_key IS NULL
+      AND j.priority = l.priority AND j.run_at <= now()
+    ORDER BY j.run_at, j.id
+    LIMIT :batch
+    FOR NO KEY UPDATE SKIP LOCKED) ready
+  WHERE l.priority < 32768
   LIMIT :batch
-  FOR NO KEY UPDATE SKIP LOCKED
 ), claimed AS (
   UPDATE jobs j
      SET status = 'running', attempts = j.attempts + 1, lease_token = gen_random_uuid(),
-         lease_until = now() + make_interval(secs => settings.lease_seconds), worker_id = :worker_id,
+         lease_until = now() + make_interval(secs => (SELECT lease_seconds FROM settings)), worker_id = :worker_id,
          started_at = COALESCE(j.started_at, now()), updated_at = now()
-    FROM picked, settings WHERE j.id = picked.id
-  RETURNING j.id, j.type, j.payload, j.attempts, j.max_attempts, j.lease_token, settings.lease_seconds,
-            j.priority, j.run_at
+   WHERE j.id = ANY (ARRAY(SELECT id FROM picked))
+  RETURNING j.id, j.type, j.payload, j.attempts, j.max_attempts, j.lease_token, j.priority, j.run_at
 ), logged AS (
   INSERT INTO job_attempts (job_id, attempt_no, worker_id, lease_token)
   SELECT id, attempts, :worker_id, lease_token FROM claimed
 )
-SELECT id, type, payload, attempts, max_attempts, lease_token, lease_seconds FROM claimed
-ORDER BY priority DESC, run_at, id;
+SELECT id, type, payload, attempts, max_attempts, lease_token, (SELECT lease_seconds FROM settings) AS lease_seconds
+FROM claimed ORDER BY priority DESC, run_at, id;
 
 -- name: claim_keyed
--- Jobs WITH a serialization key, one at a time: the first ready job whose key has nothing running.
+-- Jobs WITH a serialization key, one at a time: the first ready job whose key has nothing running. One priority after the
+-- other, see "claim_batch".
 -- Two workers can still pick two jobs of one key at the same moment. The unique index jobs_one_running_per_key_uq
 -- refuses the second with SQLSTATE 23505, and that worker tries again.
-WITH settings AS (
+WITH RECURSIVE settings AS (
   SELECT lease_seconds FROM queues WHERE name = :queue AND NOT paused
+), levels AS (
+  SELECT 32768 AS priority FROM settings
+  UNION ALL
+  SELECT (SELECT j.priority FROM jobs j
+          WHERE j.queue = :queue AND j.status = 'queued' AND j.serialization_key IS NOT NULL AND j.priority < l.priority
+          ORDER BY j.priority DESC LIMIT 1)
+  FROM levels l WHERE l.priority IS NOT NULL
 ), picked AS (
-  SELECT j.id FROM jobs j
-  WHERE j.queue = :queue AND j.status = 'queued' AND j.run_at <= now() AND j.serialization_key IS NOT NULL
-    AND EXISTS (SELECT 1 FROM settings)
-    AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.queue = j.queue
-                      AND r.serialization_key = j.serialization_key AND r.status = 'running')
-  ORDER BY j.priority DESC, j.run_at, j.id
+  SELECT ready.id FROM levels l CROSS JOIN LATERAL (
+    SELECT j.id FROM jobs j
+    WHERE j.queue = :queue AND j.status = 'queued' AND j.serialization_key IS NOT NULL
+      AND j.priority = l.priority AND j.run_at <= now()
+      AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.queue = j.queue
+                        AND r.serialization_key = j.serialization_key AND r.status = 'running')
+    ORDER BY j.run_at, j.id
+    LIMIT 1
+    FOR NO KEY UPDATE OF j SKIP LOCKED) ready
+  WHERE l.priority < 32768
   LIMIT 1
-  FOR NO KEY UPDATE OF j SKIP LOCKED
 ), claimed AS (
   UPDATE jobs j
      SET status = 'running', attempts = j.attempts + 1, lease_token = gen_random_uuid(),
-         lease_until = now() + make_interval(secs => settings.lease_seconds), worker_id = :worker_id,
+         lease_until = now() + make_interval(secs => (SELECT lease_seconds FROM settings)), worker_id = :worker_id,
          started_at = COALESCE(j.started_at, now()), updated_at = now()
-    FROM picked, settings WHERE j.id = picked.id
-  RETURNING j.id, j.type, j.payload, j.attempts, j.max_attempts, j.lease_token, settings.lease_seconds
+   WHERE j.id = (SELECT id FROM picked)
+  RETURNING j.id, j.type, j.payload, j.attempts, j.max_attempts, j.lease_token
 ), logged AS (
   INSERT INTO job_attempts (job_id, attempt_no, worker_id, lease_token)
   SELECT id, attempts, :worker_id, lease_token FROM claimed
 )
-SELECT id, type, payload, attempts, max_attempts, lease_token, lease_seconds FROM claimed;
+SELECT id, type, payload, attempts, max_attempts, lease_token, (SELECT lease_seconds FROM settings) AS lease_seconds
+FROM claimed;
 
 -- name: heartbeat
 -- Extend the lease. No row back: the lease is lost, so stop the handler and don't commit its effects.

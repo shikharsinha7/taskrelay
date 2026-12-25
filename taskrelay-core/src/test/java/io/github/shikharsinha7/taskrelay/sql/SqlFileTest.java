@@ -46,6 +46,17 @@ class SqlFileTest {
     }
 
     @Test
+    void aNumberCanTakeThePlaceOfAParameterWhereverItStands() {
+        SqlStatement statement = SqlStatement.parse("s", "SELECT 'why?', :a, :n FROM t WHERE b = :b LIMIT :n");
+
+        SqlStatement five = statement.with("n", 5);
+
+        assertThat(five.jdbcSql()).isEqualTo("/* s */ SELECT 'why?', ?, 5 FROM t WHERE b = ? LIMIT 5");
+        assertThat(five.parameters()).containsExactly("a", "b");
+        assertThat(statement.parameters()).as("the statement itself").containsExactly("a", "n", "b", "n");
+    }
+
+    @Test
     void twoStatementsWithOneNameAreRefused() {
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> SqlFile.parse("-- name: a\nSELECT 1;\n-- name: a\nSELECT 2;\n"))

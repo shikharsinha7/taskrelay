@@ -181,6 +181,7 @@ plan; the rest came up while writing this document.
 | T-F-39 | A worker freezes with its handler's transaction open, and that transaction has a foreign key to its job | The reaper and the claim take `FOR NO KEY UPDATE`, which goes together with a foreign key's lock. `FOR UPDATE` would step over the job for as long as the frozen worker stays connected | Expired running jobs |
 | T-F-40 | A worker that is shutting down is killed before it has given its jobs back | As after any crash: the leases end, and the attempts count. Avoided by giving it more time than it needs | Expired leases during deploys |
 | T-F-41 | A queue is paused while a worker is claiming from it | That claim has seen the queue as it was and may still take its jobs, just after the pause has returned. Every claim that begins later takes nothing | `depth.running` in the answer to the pause, and again a moment later |
+| T-F-42 | A type of job with a high priority is down, and all its jobs wait for their next attempt in front of the others | The claim visits one priority after the other and reads only ready jobs, so the backlog doesn't slow it down (section 7) | Claim latency |
 
 ## 6. API
 
@@ -484,15 +485,48 @@ none.
 
 **The SQL lives in one file**, `statements.sql` in the core, each statement under a name and with named parameters.
 `SqlFile` reads it, `Query` runs one of them. The file is based on the plan's checked statements. Besides `finished_at`
-(rule 7) it changes ten things: a claim reads the lease length from the queue's row instead of being told; `enqueue`
-takes the caller's `max_attempts`; a delay is added to the database's clock instead of the caller's; `claim_keyed`
-respects a paused queue (the plan's version kept handing out keyed jobs); `metrics_depth` counts each status from its
-own partial index (the plan's version read every finished job, 86 ms for a million of them in the build sandbox); two
-nodes can purge at once without waiting for each other; `heartbeat` fails at once on a locked row instead of waiting;
-the claims, the heartbeat and the reaper lock rows with `FOR NO KEY UPDATE` instead of `FOR UPDATE` (T-F-39); a job that
-is released at once keeps its `run_at`, and with it its place in the queue. The plan set it to now, so every deploy
-would have sent the jobs it interrupted, which are the long ones, to the end of the line. And a replay counts from the
-job's own budget (see "Replay" above).
+(rule 7) it changes eleven things: both claims visit one priority after the other (below); a claim reads the lease
+length from the queue's row instead of being told; `enqueue` takes the caller's `max_attempts`; a delay is added to the
+database's clock instead of the caller's; `claim_keyed` respects a paused queue (the plan's version kept handing out
+keyed jobs); `metrics_depth` counts each status from its own partial index (the plan's version read every finished job,
+86 ms for a million of them in the build sandbox); two nodes can purge at once without waiting for each other;
+`heartbeat` fails at once on a locked row instead of waiting; the claims, the heartbeat and the reaper lock rows with
+`FOR NO KEY UPDATE` instead of `FOR UPDATE` (T-F-39); a job that is released at once keeps its `run_at`, and with it its
+place in the queue. The plan set it to now, so every deploy would have sent the jobs it interrupted, which are the long
+ones, to the end of the line. And a replay counts from the job's own budget (see "Replay" above).
+
+**One priority after the other.** The claim index is ordered by queue, priority, `run_at` and id. The plan's claim read
+it from the top until it had enough ready jobs, and that has a trap. When a type of job with a high priority fails, all
+its jobs wait for their next attempt, and they do so in front of everybody else's. Each claim walked past all of them.
+So the outage of one type slowed down the types that had nothing to do with it, and the more jobs had failed, the more.
+
+Now the claim finds the highest priority that any waiting job has, takes the ready jobs there, and goes on with the next
+lower one if it needs more. Within a priority the ready jobs come first in the index, so it never reads past the first
+delayed one. Each priority costs two steps down the index, and there are 21 at most, or as many as somebody has put in
+with SQL. It needs no new index and no new column, so enqueuing costs what it did.
+
+Measured in the build sandbox, on two cores: the old and the new build took turns, claim by claim, on one database with
+100,000 ready jobs. Average times, without the slowest hundredth:
+
+| | Nothing in front | 100,000 delayed jobs in front | 1,000,000 in front |
+|---|---|---|---|
+| `claim_batch`, 5 jobs | 0.83 → 0.67 ms | 4.4 → 0.65 ms | 46 → 0.87 ms |
+| `claim_keyed` | 0.49 → 0.53 ms | 3.5 → 0.55 ms | 49 → 0.77 ms |
+| Either of them, nothing ready | 0.15 → 0.16 ms | 3.5 → 0.27 ms | |
+| Twelve clients, jobs without a key | 2,500 to 2,700 → 2,500 to 2,900 jobs/s | 800 to 1,200 → 2,600 to 3,200 jobs/s | |
+| Twelve clients, jobs with a key | 1,500 to 1,700 → 1,600 to 1,700 jobs/s | 310 to 370 → 1,400 to 1,600 jobs/s | |
+
+The longer statement alone made each claim about 0.05 to 0.1 ms slower. Half of that was planning. PostgreSQL keeps the
+plan of a prepared statement if it's no worse than one that knows the parameters, but `LIMIT :batch` left it in the
+dark, so it planned `claim_batch` again every time, in the old version too. `Statements` writes the number into the text
+now (`SqlStatement.with`). Then there is one text for each number of free slots, each is planned a few times and then
+never again, and that saves more than the levels cost. `claim_keyed` has no such parameter, so it had nothing to save,
+and it is 0.04 ms slower than it was. A worker always looks for both kinds, and together they are faster.
+
+Rejected: an index that begins with `run_at` (it would have to sort all ready jobs by priority for each claim); a status
+or a flag for delayed jobs, which somebody has to clear when their time comes (one more write per retry, and one more
+thing that can be late); and reading the priorities from 10 to -10 without looking which exist (a job outside that range
+would never run, and nobody would know).
 
 **Keyed claims.** `claim_keyed` takes one job whose key has nothing running. Two workers can still pick two jobs of one
 key at the same moment; the unique index refuses the second with SQLSTATE `23505`, and that worker tries again, three
@@ -530,6 +564,8 @@ and long everywhere else, so a slow machine can't expire one by accident.
    include the deterministic zombie: a 1 s lease expires, the reaper acts, a second worker claims, and everything the
    first worker then tries returns no row and changes nothing. They were written together with the statements, not
    before them: `main` stays green at every commit, so each test was seen failing by breaking the SQL instead.
+   `ClaimCostTest` (W5.2) puts 20,000 delayed jobs in front of the ready ones and counts what the claims read, in pages
+   and not in milliseconds, because pages are the same on every machine.
 4. **Worker tests.** Real threads: success, retry, permanent failure, a job that outlives three leases by heartbeat, a
    zombie whose effect rolls back (a whole worker, cut off from the database until another one has its job), a lost
    lease that interrupts, shutdown, a handler that ignores the interrupt, an unknown type, slot discipline,
@@ -630,26 +666,12 @@ and long everywhere else, so a slow machine can't expire one by accident.
 
 ## 9. Open questions
 
-- **Delayed jobs at a higher priority slow the claim.** The claim index is ordered by priority first, so the claim walks
-  past every delayed or backed-off job of a higher priority before it reaches a ready one below. That is what an outage
-  looks like: a type of job with a high priority fails, and all of its jobs wait for their next attempt in front of
-  everybody else's. Measured in week 5 (build sandbox, two cores, through the driver; 100,000 ready jobs at priority 0,
-  and 100,000 delayed ones in front of them):
-
-  | | nothing in front | delayed, same priority | delayed, higher priority |
-  |---|---|---|---|
-  | `claim_batch`, 5 jobs, one client | 1.0 ms | the same | 5.6 ms |
-  | `claim_keyed`, one client | 0.5 ms | the same | 4.4 ms |
-  | Jobs per second, 12 clients, without a key | 3,100 | the same | 1,000 to 1,400 |
-  | Jobs per second, 12 clients, with a key | 2,000 | the same | 350 to 400 |
-
-  With a million in front, both claims take 40 ms: it grows with the backlog, without end. A look that finds nothing
-  costs 3 ms instead of 0.1. The claim reads 782 index pages instead of 4 (496 in week 1's probe, whose jobs had been
-  inserted in the order of their `run_at`; here they come in any order, as retries do, and that leaves the pages less
-  full).
-
-  **Decision: worth fixing.** The jobs that suffer are the ones that have nothing to do with the outage, and the
-  database is busy with walking past the others. The next step changes the claim.
+- **A plan that was made while the table was small.** PostgreSQL keeps the plan of a claim until the table is analyzed
+  again, and for a table with a handful of rows the best plan is to read all of it. If 100,000 jobs arrive then, each
+  claim reads them all, 7 to 50 ms in the build sandbox, until autovacuum has analyzed the table, which takes a minute
+  at most with its defaults. It was like that before the claim was changed in week 5 too. A table that keeps its
+  finished jobs for a week isn't small, so this is about the first minutes of a new installation. Week 8 looks at it
+  together with autovacuum's settings.
 - **Slots are never purged.** A schedule that fires every second writes 86,400 rows a day. Week 7 decides whether the
   purge takes old slots as well as old jobs.
 - **How often to heartbeat.** A third of the lease allows two failures in a row. Every heartbeat is a write to an
