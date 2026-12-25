@@ -40,6 +40,11 @@ final class Heartbeater implements AutoCloseable {
         this.clock = clock;
     }
 
+    /** For the jobs, so that they and the heartbeater never disagree about the time. */
+    LongSupplier clock() {
+        return clock;
+    }
+
     void start() {
         loops = List.of(Loop.start("heartbeater", this::beat), Loop.start("lease-watch", this::watch));
     }
@@ -104,9 +109,8 @@ final class Heartbeater implements AutoCloseable {
     /** Gives up the jobs whose lease may have run out. No database here, see above. */
     Duration watch() {
         for (RunningJob job : jobs) {
-            if (job.isOverdue(clock.getAsLong())) {
-                log.warn("no heartbeat for {} got through for {} s, giving it up", job, job.claim().lease().toSeconds());
-                job.loseLease("no heartbeat got through for " + job.claim().lease().toSeconds() + " s");
+            if (job.giveUpIfOverdue()) {
+                log.warn("gave up {}: {}", job, job.lostBecause());
             }
         }
         return TICK;

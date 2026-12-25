@@ -180,8 +180,8 @@ class HeartbeaterTest {
 
         skip(1);
         heartbeater.watch();
-        assertThat(job.isLeaseLost()).isTrue();
-        assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        assertThat(Thread.currentThread().isInterrupted()).as("interrupted, without having asked").isTrue();
+        assertThat(job.lostBecause()).isEqualTo("no heartbeat got through for 30 s");
     }
 
     /** Real threads and a real wait from here on. The reaper looks every 50 ms and never finds the job. */
@@ -280,7 +280,7 @@ class HeartbeaterTest {
     private RunningJob claim() throws SQLException {
         queue.enqueue();
         return new RunningJob(new Claimer(new QueueDatabase(database.dataSource()), "worker-1", List.of(queue.name()))
-                .claim(1).getFirst());
+                .claim(1).getFirst(), this::now);
     }
 
     private Instant leaseUntil(RunningJob job) throws SQLException {

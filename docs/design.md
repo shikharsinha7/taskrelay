@@ -427,6 +427,12 @@ connection from beginning to end. For a plain one it holds none while the handle
   saves wasted work; correctness rests on the token (T-F-32). A second thread watches the deadlines and never touches
   the database. The plan had one thread for both, but if the network goes silent that thread is stuck in a heartbeat at
   the very moment it should notice.
+- **A handler that asks gets its answer from the clock.** `isLeaseLost()` first only said what that second thread had
+  noticed. When a process wakes up from a freeze, any of its threads may be the first to run. A worker that was stopped
+  for 1.7 s with a lease of 1 s, 50 times in the build sandbox, told its handler 15 times that all was well, for up to
+  11 ms. And that is when a handler asks, before it does something that can't be undone. Since W5.4 `isLeaseLost()`
+  compares the deadline itself, and it was right 50 times out of 50. If the whole machine was suspended, its clock stood
+  still and this doesn't help (T-F-32).
 - **Limits on the queue's own statements** (T-F-37): 5 s, then PostgreSQL is asked to cancel; if the network is silent
   as well, the driver gives up the connection after 10 to 15 s. Both are needed. If the worker only stopped listening, a
   claim held up by a lock would go through later and take jobs for nobody. If it only asked for the cancellation, one

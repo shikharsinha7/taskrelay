@@ -50,7 +50,7 @@ final class JobRunner {
             giveBack(claim, UNKNOWN_TYPE_DELAY);
             return;
         }
-        RunningJob job = new RunningJob(claim);
+        RunningJob job = new RunningJob(claim, heartbeater.clock());
         if (!mayStart(job)) {
             log.info("{} was claimed just before this worker had to stop; giving it back", job);
             giveBack(claim, Duration.ZERO);
@@ -180,9 +180,15 @@ final class JobRunner {
         }
     }
 
-    /** For {@code last_error} and the history; the log has the stack trace. PostgreSQL can't store the character NUL. */
+    /**
+     * For {@code last_error} and the history; the log has the stack trace. PostgreSQL can't store the character NUL.
+     *
+     * <p>The lease is mentioned only if the handler was interrupted or told because of it. Its deadline may also have passed since then, as
+     * nobody renews it any more, and that would have nothing to do with the failure.
+     */
     private static String describe(RunningJob job, Throwable reason) {
-        String error = job.isLeaseLost() ? job.lostBecause() + "; the handler ended with " + reason : reason.toString();
+        String lost = job.lostBecause();
+        String error = lost == null ? reason.toString() : lost + "; the handler ended with " + reason;
         return error.replace('\0', '?');
     }
 

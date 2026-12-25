@@ -1,6 +1,7 @@
 package io.github.shikharsinha7.taskrelay.worker;
 
 import io.github.shikharsinha7.taskrelay.JobContext;
+import java.util.function.LongSupplier;
 
 /**
  * A claimed job while its handler runs: what the handler sees of it, and what the heartbeater knows about its lease.
@@ -14,6 +15,7 @@ import io.github.shikharsinha7.taskrelay.JobContext;
 final class RunningJob implements JobContext {
 
     private final ClaimedJob claim;
+    private final LongSupplier clock;
     private final long lease;
 
     private Thread handler; // null once the handler has ended
@@ -22,9 +24,14 @@ final class RunningJob implements JobContext {
     private long deadline;
     private long nextBeat;
 
-    /** Created on the thread that is going to run the handler. */
-    RunningJob(ClaimedJob claim) {
+    /**
+     * Created on the thread that is going to run the handler.
+     *
+     * @param clock System::nanoTime, except in tests
+     */
+    RunningJob(ClaimedJob claim, LongSupplier clock) {
         this.claim = claim;
+        this.clock = clock;
         this.lease = claim.lease().toNanos();
         this.handler = Thread.currentThread();
         renewed(claim.sentAt());
@@ -49,9 +56,17 @@ final class RunningJob implements JobContext {
         nextBeat = now + lease / 10;
     }
 
-    /** True if no heartbeat has got through for a whole lease and nobody has said so yet. Another worker may have the job. */
-    synchronized boolean isOverdue(long now) {
-        return lostBecause == null && now - deadline >= 0;
+    /**
+     * Gives the job up if no heartbeat has got through for a whole lease, because another worker may have it by now.
+     *
+     * @return true if it did. That's once at most
+     */
+    synchronized boolean giveUpIfOverdue() {
+        if (lostBecause != null || clock.getAsLong() - deadline < 0) {
+            return false;
+        }
+        loseLease("no heartbeat got through for " + claim.lease().toSeconds() + " s");
+        return true;
     }
 
     /** Final: a heartbeat that succeeds after all changes nothing, because the handler has already been told to stop. */
@@ -87,12 +102,17 @@ final class RunningJob implements JobContext {
         Thread.interrupted();
     }
 
+    /**
+     * Looks at the clock itself. After a freeze the handler may well be the first thread that goes on, and then the heartbeater
+     * hasn't noticed anything yet.
+     */
     @Override
     public synchronized boolean isLeaseLost() {
+        giveUpIfOverdue();
         return lostBecause != null;
     }
 
-    /** Null as long as the lease isn't lost. */
+    /** Null if nobody has noticed that the lease is lost. Unlike {@link #isLeaseLost()}, this doesn't look at the clock. */
     synchronized String lostBecause() {
         return lostBecause;
     }

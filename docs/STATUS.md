@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W5.3 (serialization keys under load, in chaos and in a freeze)   Last updated: 2026-12-25
+Project: TaskRelay   Step: W5.4 (asking about the lease right after a freeze)   Last updated: 2026-12-25
 
 ## Checkpoint gates
 
@@ -46,8 +46,8 @@ Project: TaskRelay   Step: W5.3 (serialization keys under load, in chaos and in 
 | W5.1 | `feat(queue): queue settings, pause and resume` | done |
 | W5.2 | `perf(claim): visit one priority after the other, and plan the claim once` (not in the plan) | done |
 | W5.3 | `test(keys): five keys, twelve workers, no overlapping executions` | done |
-| W5.4 | `fix(keys): a handler that asks right after a freeze is told that its lease is lost` (not in the plan) | next |
-| W5.5 | `fix(api): refuse unknown parameters and unread bodies on every endpoint` (not in the plan) | |
+| W5.4 | `fix(keys): a handler that asks right after a freeze is told that its lease is lost` (not in the plan) | done |
+| W5.5 | `fix(api): refuse unknown parameters and unread bodies on every endpoint` (not in the plan) | next |
 | W6 | cron schedules, missed runs, daylight saving | |
 | W7 | metrics and dashboard, `max_runtime`, retention | |
 | W8 | benchmarks, bloat experiment, README and docs; tag `v1.0` | |
@@ -188,13 +188,16 @@ Project: TaskRelay   Step: W5.3 (serialization keys under load, in chaos and in 
 | 2026-12-25 | Build sandbox | W5.3: `scripts/chaos.sh --keys 50` with 20,000 jobs and 8 kills | clean. 27 running jobs hit, 17 of them with a key |
 | 2026-12-25 | Build sandbox | W5.3: the same script against a queue without the keys' protection, 3,000 jobs | red: 1,101 of 1,500 jobs with a key were begun while another one of their key was worked on. In the first version of the option it was a single one, because the keys took turns and the workers hardly ever wanted the same key. Ten jobs of a key come in a row now |
 | 2026-12-25 | Build sandbox | W5.3: `--keys 50` with each kind of handler, 5,000 jobs and 4 kills | `effect` clean; `effect_plain` red because of its double effects, as always; `effect_idempotent` red at first, with 433 jobs side by side, and that was the script's mistake: it took the time of an effect that a killed worker had left for the time at which the job was done again. It only looks at effects of the attempt that succeeded now, and this one is clean too. Without the protection it's still red (1,172 and 1,198 of 1,500) |
+| 2026-12-25 | Build sandbox | W5.4: a worker's process stopped with `SIGSTOP` for 1.7 s, with a lease of 1 s, 50 times. Its handler asks `isLeaseLost()` as soon as it goes on | before: 15 of the 50 handlers were told that all is well, for up to 11 ms, although the lease was over. After: none of 50 |
+| 2026-12-25 | Build sandbox | W5.4: `./mvnw verify` in a clean folder with an empty Maven cache | 567 tests green (438 in the core, 129 in the app) in 4 min 44 s |
+| 2026-12-25 | Build sandbox | W5.4: 14 mutants of the deadline and of what the history says about it | 14 of 14 caught |
+| 2026-12-25 | Build sandbox | W5.4: the worker's tests and `ChaosTest` with six busy loops on the two cores, twice | green |
 
 ## This step
 
-Done:      What a serialization key guarantees is tested with twelve workers, in both chaos runs and with a frozen worker,
-           and the docs promise exactly that and no more.
-Next:      W5.4: a handler that asks right after a freeze whether its lease is lost may hear that all is well.
+Done:      `isLeaseLost()` looks at the clock itself, so it's right from the first moment after a freeze.
+Next:      W5.5: some endpoints still ignore what they don't know, though design.md says that none does.
 Blocked:   Nothing.
-Not run yet: CI for this commit, and the nightly run with keys.
+Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
            concurrency limits per type, LedgerCore's webhooks on TaskRelay).

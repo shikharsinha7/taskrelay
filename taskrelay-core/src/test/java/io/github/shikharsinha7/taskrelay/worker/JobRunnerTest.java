@@ -274,6 +274,37 @@ class JobRunnerTest {
                 .startsWith("no heartbeat got through for 30 s; the handler ended with java.lang.InterruptedException");
     }
 
+    /** As after a freeze: nobody has interrupted it yet, but it asks before it goes on, and that's soon enough. */
+    @Test
+    void aHandlerThatAsksInTimeStopsBeforeItDoesHarm() throws SQLException {
+        long id = queue.enqueue();
+        AtomicBoolean wentOn = new AtomicBoolean();
+
+        runPlain(pool, job -> {
+            skipped.addAndGet(Duration.ofSeconds(30).toNanos());
+            job.throwIfLeaseLost();
+            wentOn.set(true);
+        });
+
+        assertThat(wentOn).isFalse();
+        assertThat(queue.status(id)).isEqualTo("queued");
+        assertThat(queue.job(id).text("last_error"))
+                .startsWith("no heartbeat got through for 30 s; the handler ended with io.github.shikharsinha7.taskrelay.LeaseLostException");
+    }
+
+    /** The lease has ended, but nobody told the handler. So that isn't why it failed, and the history must not say so. */
+    @Test
+    void aFailureIsNotBlamedOnALeaseThatHadNothingToDoWithIt() throws SQLException {
+        long id = queue.enqueue();
+
+        runPlain(pool, job -> {
+            skipped.addAndGet(Duration.ofSeconds(30).toNanos());
+            throw new IllegalStateException("planted");
+        });
+
+        assertThat(queue.job(id).text("last_error")).isEqualTo("java.lang.IllegalStateException: planted");
+    }
+
     /** Late, but nobody has taken the job yet. The work is done, so it counts: the token decides, not the clock. */
     @Test
     void aLateResultCountsAsLongAsNobodyHasTakenTheJob() throws SQLException {

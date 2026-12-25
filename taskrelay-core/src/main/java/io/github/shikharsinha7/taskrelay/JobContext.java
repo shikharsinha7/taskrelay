@@ -20,6 +20,10 @@ public interface JobContext {
      * True once this worker can no longer be sure that the job is its own. Its thread is interrupted at the same moment.
      * A handler that never blocks doesn't notice an interrupt, so it should ask here now and then.
      *
+     * <p>The answer comes from the clock and not only from the last heartbeat, so it's right even if the process was frozen until just
+     * now. If the whole machine was suspended, its clock stood still too, and only the next heartbeat finds out. And whatever the
+     * answer is, the next freeze can come right after it.
+     *
      * <p>A handler is also interrupted when its worker is closing and it has taken too long. Then the job is still its own, and
      * this stays false. {@code Thread.currentThread().isInterrupted()} is true in both cases.
      */

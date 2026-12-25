@@ -20,6 +20,8 @@ class RunningJobTest {
     /** So close to the largest long that the deadline is a negative number. System.nanoTime() may do that. */
     private static final long SENT = Long.MAX_VALUE - 5 * SECOND;
 
+    private volatile long now = SENT;
+
     private final RunningJob job = runningJob(30);
 
     @AfterEach
@@ -47,16 +49,35 @@ class RunningJobTest {
 
     @Test
     void theDeadlineIsOneLeaseAfterTheLastStatementThatWorkedWasSent() {
-        assertThat(job.isOverdue(SENT)).isFalse();
-        assertThat(job.isOverdue(SENT + 30 * SECOND - 1)).isFalse();
-        assertThat(job.isOverdue(SENT + 30 * SECOND)).isTrue();
-
-        job.beatStarted(SENT + 20 * SECOND);
-        assertThat(job.isOverdue(SENT + 30 * SECOND)).as("a heartbeat that didn't succeed").isTrue();
+        assertThat(givenUpAt(SENT)).isFalse();
+        assertThat(givenUpAt(SENT + 30 * SECOND - 1)).isFalse();
 
         job.renewed(SENT + 20 * SECOND);
-        assertThat(job.isOverdue(SENT + 50 * SECOND - 1)).isFalse();
-        assertThat(job.isOverdue(SENT + 50 * SECOND)).isTrue();
+        assertThat(givenUpAt(SENT + 50 * SECOND - 1)).isFalse();
+
+        job.beatStarted(SENT + 49 * SECOND); // and doesn't succeed
+        assertThat(job.lostBecause()).isNull();
+        assertThat(givenUpAt(SENT + 50 * SECOND)).isTrue();
+        assertThat(job.lostBecause()).isEqualTo("no heartbeat got through for 30 s");
+        assertThat(givenUpAt(SENT + 51 * SECOND)).as("reported once").isFalse();
+    }
+
+    /**
+     * The process was frozen for longer than the lease, and the handler is the first thread that goes on. Nobody else has looked at the
+     * clock yet. It must not be told that all is well: it may ask because it is about to do something that can't be undone.
+     */
+    @Test
+    void aHandlerThatAsksRightAfterAFreezeIsToldThatItsLeaseIsLost() {
+        now = SENT + 30 * SECOND - 1;
+        assertThat(job.isLeaseLost()).isFalse();
+        assertThat(Thread.currentThread().isInterrupted()).isFalse();
+
+        now = SENT + 30 * SECOND;
+        assertThatExceptionOfType(LeaseLostException.class).isThrownBy(job::throwIfLeaseLost);
+
+        assertThat(Thread.currentThread().isInterrupted()).as("as whenever a lease is lost").isTrue();
+        job.renewed(SENT + 30 * SECOND);
+        assertThat(job.isLeaseLost()).as("it was told so, and that's final").isTrue();
     }
 
     @Test
@@ -80,7 +101,8 @@ class RunningJobTest {
 
         assertThat(job.isLeaseLost()).isTrue();
         assertThat(job.isBeatDue(SENT + 40 * SECOND)).as("no more heartbeats").isFalse();
-        assertThat(job.isOverdue(SENT + 90 * SECOND)).as("reported once").isFalse();
+        assertThat(givenUpAt(SENT + 90 * SECOND)).as("reported once").isFalse();
+        assertThat(job.lostBecause()).isEqualTo("planted");
     }
 
     @Test
@@ -167,8 +189,13 @@ class RunningJobTest {
         assertThat(jobs).allMatch(RunningJob::isLeaseLost);
     }
 
-    private static RunningJob runningJob(int leaseSeconds) {
+    private boolean givenUpAt(long time) {
+        now = time;
+        return job.giveUpIfOverdue();
+    }
+
+    private RunningJob runningJob(int leaseSeconds) {
         return new RunningJob(new ClaimedJob(7, "default", "test", "{}", 1, 20, UUID.randomUUID(),
-                Duration.ofSeconds(leaseSeconds), SENT));
+                Duration.ofSeconds(leaseSeconds), SENT), () -> now);
     }
 }
