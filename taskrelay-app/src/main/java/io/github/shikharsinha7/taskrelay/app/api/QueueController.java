@@ -7,7 +7,6 @@ import io.github.shikharsinha7.taskrelay.JobClient;
 import io.github.shikharsinha7.taskrelay.QueueAdmin;
 import io.github.shikharsinha7.taskrelay.QueueNotFoundException;
 import io.github.shikharsinha7.taskrelay.QueueSettings;
-import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -43,22 +42,18 @@ class QueueController {
     }
 
     @GetMapping
-    QueueViews.All list(HttpServletRequest request) throws SQLException {
-        Parameters.allow(request, Set.of());
+    QueueViews.All list() throws SQLException {
         return QueueViews.all(queues.list());
     }
 
     @GetMapping("/{name}")
-    QueueViews.Detail get(@PathVariable String name, HttpServletRequest request) throws SQLException {
-        Parameters.allow(request, Set.of());
+    QueueViews.Detail get(@PathVariable String name) throws SQLException {
         return find(name);
     }
 
     /** 201 for a new queue, 200 for one that was there already. What the body leaves out stays as it is, "paused" above all. */
     @PutMapping(path = "/{name}", consumes = MediaType.APPLICATION_JSON_VALUE)
-    ResponseEntity<QueueViews.Detail> put(@PathVariable String name, InputStream body, HttpServletRequest request)
-            throws IOException, SQLException {
-        Parameters.allow(request, Set.of());
+    ResponseEntity<QueueViews.Detail> put(@PathVariable String name, InputStream body) throws IOException, SQLException {
         JsonBody settings = JsonBody.read(body, SETTINGS);
         Integer lease = settings.wholeNumber("lease_seconds");
         boolean created;
@@ -73,15 +68,13 @@ class QueueController {
 
     /** What this guarantees while workers are claiming is in {@link QueueAdmin#pause}. */
     @PostMapping("/{name}/pause")
-    QueueViews.Detail pause(@PathVariable String name, HttpServletRequest request) throws SQLException {
-        Parameters.allow(request, Set.of());
+    QueueViews.Detail pause(@PathVariable String name) throws SQLException {
         queues.pause(name);
         return find(name);
     }
 
     @PostMapping("/{name}/resume")
-    QueueViews.Detail resume(@PathVariable String name, HttpServletRequest request) throws SQLException {
-        Parameters.allow(request, Set.of());
+    QueueViews.Detail resume(@PathVariable String name) throws SQLException {
         queues.resume(name);
         return find(name);
     }
@@ -90,9 +83,7 @@ class QueueController {
     @PostMapping("/{name}/replay-dead")
     @ResponseStatus(HttpStatus.ACCEPTED)
     BulkReplay replayDead(@PathVariable String name, @RequestParam(defaultValue = "100") int limit,
-            @RequestParam(name = "spread_seconds", defaultValue = "60") long spreadSeconds,
-            HttpServletRequest request) throws SQLException {
-        Parameters.allow(request, Set.of("limit", "spread_seconds"));
+            @RequestParam(name = "spread_seconds", defaultValue = "60") long spreadSeconds) throws SQLException {
         try {
             return client.replayDead(name, limit, Duration.ofSeconds(spreadSeconds));
         } catch (IllegalArgumentException e) {

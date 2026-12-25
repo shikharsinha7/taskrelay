@@ -8,10 +8,12 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 import tools.jackson.databind.json.JsonMapper;
 
 @Configuration(proxyBeanMethods = false)
-class ApiConfiguration {
+class ApiConfiguration implements WebMvcConfigurer {
 
     @Bean
     JobClient jobClient(HikariDataSource pool) {
@@ -34,5 +36,10 @@ class ApiConfiguration {
         FilterRegistrationBean<TokenFilter> filter = new FilterRegistrationBean<>(new TokenFilter(token, json));
         filter.addUrlPatterns("/v1/*");
         return filter;
+    }
+
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(new NothingIsIgnored()).addPathPatterns("/v1/**");
     }
 }

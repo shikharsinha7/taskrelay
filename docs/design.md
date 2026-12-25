@@ -215,9 +215,16 @@ without a worker, because requests there would share the connection pool with th
 0. `max_attempts` from 1 to 100, default from the queue. Keys and type names up to 200 characters. A request body can
 have up to 512 KiB, because a payload may be written with more spaces than PostgreSQL keeps.
 
-**Nothing is ignored.** An unknown field or parameter, a field that appears twice, a number where a string belongs: all
-are `INVALID_REQUEST`, with the name of the culprit. A client that writes `delay` instead of `delay_seconds` should hear
-about it, and not wonder why its job runs at once.
+**Nothing is ignored.** An unknown field or parameter, one that appears twice, a parameter without a value, a number
+where a string belongs, a body that no one would read: all are `INVALID_REQUEST`, with the name of the culprit. A client
+that writes `delay` instead of `delay_seconds` should hear about it, and not wonder why its job runs at once. Somebody
+who pauses a queue with the body `{"seconds": 60}` should hear that there's no such thing. For the fields of a body
+that's `JsonBody`. For everything else it's one place in front of all endpoints, `NothingIsIgnored`, which reads from
+each endpoint's method what it has. Until W5.5 each endpoint had to ask by itself, and four of them didn't:
+`POST /v1/jobs?priority=5` answered `201` for a job with priority 0.
+
+One kind of answer isn't ours: if the path itself is broken, such as `/v1/queues/%00`, Tomcat refuses it before the app
+sees it, with `400` and a page of HTML instead of `application/problem+json`.
 
 **Priority.** Its promise is about who comes next, and it's smaller than it sounds:
 

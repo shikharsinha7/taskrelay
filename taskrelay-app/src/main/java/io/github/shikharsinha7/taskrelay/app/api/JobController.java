@@ -14,7 +14,6 @@ import io.github.shikharsinha7.taskrelay.JobReader.JobWithAttempts;
 import io.github.shikharsinha7.taskrelay.JobSpec;
 import io.github.shikharsinha7.taskrelay.PayloadTooLargeException;
 import io.github.shikharsinha7.taskrelay.app.demo.DemoHandlers;
-import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -126,8 +125,7 @@ class JobController {
     @GetMapping
     JobViews.Page list(@RequestParam(required = false) String queue, @RequestParam(required = false) String status,
             @RequestParam(required = false) String type, @RequestParam(name = "after_id", defaultValue = "0") long afterId,
-            @RequestParam(defaultValue = "50") int limit, HttpServletRequest request) throws SQLException {
-        Parameters.allow(request, Set.of("queue", "status", "type", "after_id", "limit"));
+            @RequestParam(defaultValue = "50") int limit) throws SQLException {
         if (status != null && !STATUSES.contains(status)) {
             throw new ApiException(INVALID_REQUEST, "status must be queued, running, succeeded, dead or cancelled");
         }

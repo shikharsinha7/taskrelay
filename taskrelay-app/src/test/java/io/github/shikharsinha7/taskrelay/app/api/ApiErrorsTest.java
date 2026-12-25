@@ -135,16 +135,6 @@ class ApiErrorsTest {
     }
 
     @Test
-    void aParameterThatNoQueueEndpointKnows() throws Exception {
-        String path = "/v1/queues/" + queue;
-        for (Answer answer : List.of(api.get("/v1/queues?paused=true"), api.get(path + "?paused=true"), api.put(path + "?paused=true", "{}"),
-                api.post(path + "/pause?seconds=60"), api.post(path + "/resume?spread_seconds=60"))) {
-            assertProblem(answer, 400, ErrorCode.INVALID_REQUEST).contains("unknown parameter");
-        }
-        assertThat(api.get(path).get("paused").asBoolean()).as("nothing has changed").isFalse();
-    }
-
-    @Test
     void aKeyThatIsTooLong() throws Exception {
         assertProblem(api.post("/v1/jobs", "{\"type\": \"effect\"}", "x".repeat(201)), 400, ErrorCode.INVALID_REQUEST)
                 .contains("Idempotency-Key must be 1 to 200 characters");

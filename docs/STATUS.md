@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W5.4 (asking about the lease right after a freeze)   Last updated: 2026-12-25
+Project: TaskRelay   Step: W5.5 (the API ignores nothing)   Last updated: 2026-12-25
 
 ## Checkpoint gates
 
@@ -47,8 +47,8 @@ Project: TaskRelay   Step: W5.4 (asking about the lease right after a freeze)   
 | W5.2 | `perf(claim): visit one priority after the other, and plan the claim once` (not in the plan) | done |
 | W5.3 | `test(keys): five keys, twelve workers, no overlapping executions` | done |
 | W5.4 | `fix(keys): a handler that asks right after a freeze is told that its lease is lost` (not in the plan) | done |
-| W5.5 | `fix(api): refuse unknown parameters and unread bodies on every endpoint` (not in the plan) | next |
-| W6 | cron schedules, missed runs, daylight saving | |
+| W5.5 | `fix(api): refuse unknown parameters and unread bodies on every endpoint` (not in the plan) | done |
+| W6 | cron schedules, missed runs, daylight saving | next |
 | W7 | metrics and dashboard, `max_runtime`, retention | |
 | W8 | benchmarks, bloat experiment, README and docs; tag `v1.0` | |
 
@@ -192,12 +192,19 @@ Project: TaskRelay   Step: W5.4 (asking about the lease right after a freeze)   
 | 2026-12-25 | Build sandbox | W5.4: `./mvnw verify` in a clean folder with an empty Maven cache | 567 tests green (438 in the core, 129 in the app) in 4 min 44 s |
 | 2026-12-25 | Build sandbox | W5.4: 14 mutants of the deadline and of what the history says about it | 14 of 14 caught |
 | 2026-12-25 | Build sandbox | W5.4: the worker's tests and `ChaosTest` with six busy loops on the two cores, twice | green |
+| 2026-12-25 | Build sandbox | W5.5: what the API ignored or took for a bug of its own, over real HTTP | `POST /v1/jobs?priority=5` answered 201 for a job with priority 0, and three more endpoints ignored parameters too. `limit=5&limit=6` counted as 5, and `after_id=` without a value as 0. `queue=%00`, `queue=%ff` and `?=5` ended with 500. A pause with the body `{"seconds": 60}` paused for good. All of them are 400 now, and say what's wrong |
+| 2026-12-25 | Build sandbox | W5.5: `./mvnw verify` in a clean folder with an empty Maven cache | 577 tests green (438 in the core, 139 in the app) in 4 min 41 s |
+| 2026-12-25 | Build sandbox | W5.5: 20 mutants of the check in front of the endpoints | 20 of 20 caught |
+| 2026-12-25 | Build sandbox | W5.5: `scripts/chaos.sh` once more, with everything from week 5 in the image and three busy loops on the two cores: 10,000 jobs and 6 kills, without and with `--keys 50` | clean, both |
+| 2026-12-25 | Build sandbox | W5.5: `scripts/chaos.sh --keys 50` with everything else as it is by default, which is what the nightly run does now: 100,000 jobs, 20 kills, 5 poison pills | clean. The kills hit 68 running jobs, 38 of them with a key. 100,000 effects for 100,000 jobs, no two jobs of a key side by side, 404 s |
+| 2026-12-25 | Build sandbox | W5.5: the README's commands against Compose, with pause, resume and `PUT` | as described. After a killed worker all 21 jobs were done, and `verify.sql` found nothing |
 
 ## This step
 
-Done:      `isLeaseLost()` looks at the clock itself, so it's right from the first moment after a freeze.
-Next:      W5.5: some endpoints still ignore what they don't know, though design.md says that none does.
+Done:      Week 5: pause and resume over HTTP with the guarantee written down, the priority question closed with numbers, five
+           keys on twelve workers without an overlap, and chaos runs with keyed jobs in them.
+Next:      W6: cron schedules, missed runs, daylight saving.
 Blocked:   Nothing.
-Not run yet: CI for this commit.
+Not run yet: CI for week 5, and the nightly run with keys.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
            concurrency limits per type, LedgerCore's webhooks on TaskRelay).
