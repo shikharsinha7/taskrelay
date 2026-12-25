@@ -19,7 +19,7 @@ class SmallChaosTest {
 
     @Test
     void theInvariantsHold() throws Exception {
-        Result result = new ChaosRun(Kind.TRANSACTIONAL, 100, 12, new Odds(6, 6, 6), WakeUp.ONCE_THE_JOB_IS_OVER, 63).run();
+        Result result = new ChaosRun(Kind.TRANSACTIONAL, 100, 12, new Odds(6, 6, 6), WakeUp.ONCE_THE_JOB_IS_OVER, 0, 63).run();
 
         assertThat(result.violations()).isEmpty();
         assertThat(result.jobs()).hasSize(100).allMatch(job -> job.text("status").equals("succeeded"));

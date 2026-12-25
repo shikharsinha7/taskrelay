@@ -7,6 +7,10 @@ import java.sql.Connection;
  * one transaction, so for every job that succeeds the work has happened exactly once. A worker that dies, or finds that it
  * has lost the job, leaves nothing behind. This holds for what is done through {@code transaction}, and for nothing else.
  *
+ * <p>For jobs with the same serialization key it also means that what is committed was done one job after the other. If a worker freezes
+ * and the next job of its key begins, the frozen one's work is rolled back when it wakes up. Until then the next one waits if it needs a
+ * row that the frozen transaction has changed.
+ *
  * <p>Do slow things first and the SQL last. The transaction starts with the first statement, and an open transaction keeps
  * PostgreSQL from cleaning up old row versions in the whole database.
  *

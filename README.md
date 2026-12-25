@@ -7,9 +7,9 @@ effect applied exactly once.
 [![ci](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml/badge.svg)](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml)
 [![nightly chaos](https://github.com/shikharsinha7/taskrelay/actions/workflows/nightly.yml/badge.svg)](https://github.com/shikharsinha7/taskrelay/actions/workflows/nightly.yml)
 
-**Status: after `v0.1-core`, on the way to `v1.0`.** The queue works. The cron scheduler, the metrics and the benchmarks are still to come. On
-my laptop, `scripts/chaos.sh` killed a busy worker container with `SIGKILL` 20 times while four of them worked through
-100,000 jobs. Afterwards no job was missing or stuck, and no effect was applied twice ([the
+**Status: after `v0.1-core`, on the way to `v1.0`.** The queue works. The cron scheduler, the metrics and the benchmarks
+are still to come. On my laptop, `scripts/chaos.sh` killed a busy worker container with `SIGKILL` 20 times while four of
+them worked through 100,000 jobs. Afterwards no job was missing or stuck, and no effect was applied twice ([the
 numbers](#kill-it-at-random)).
 
 Workers claim jobs, run them, keep their leases alive, retry failures, take over the jobs of a worker that died, and
@@ -77,6 +77,11 @@ with a `code`. The other requests:
 A job can have a `priority` from -10 to 10. Higher ones go first, but only within their queue, and only among jobs that
 all have a `serialization_key` or all have none. Those two kinds take turns, whatever their priorities.
 
+Of the jobs with the same `serialization_key`, for example an account number, only one is `running` at a time. A worker
+that freezes for longer than its lease can still be at its job when the next one of the key begins. If the handler does
+its work in the job's transaction, nothing of the late one counts. For other work, read
+[docs/design.md](docs/design.md), section 6, before you rely on a key.
+
 A worker that is stopped properly loses no time. `docker stop taskrelay-worker-2` gives its jobs 20 seconds to finish,
 and puts those that don't back into the queue at once, without counting the attempt.
 
@@ -98,6 +103,7 @@ all is over, it counts the jobs, runs the twelve queries, and ends with exit cod
 ./scripts/chaos.sh
 ./scripts/chaos.sh --jobs 5000 --kills 4                          # a small one
 ./scripts/chaos.sh --jobs 5000 --kills 4 --handler effect_plain   # has to fail: this handler isn't protected
+./scripts/chaos.sh --keys 50                                      # every second job has one of 50 serialization keys
 ```
 
 It doesn't touch the database that `docker compose up` uses.

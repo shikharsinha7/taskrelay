@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W5.2 (the claim and delayed jobs in front)   Last updated: 2026-12-25
+Project: TaskRelay   Step: W5.3 (serialization keys under load, in chaos and in a freeze)   Last updated: 2026-12-25
 
 ## Checkpoint gates
 
@@ -45,7 +45,9 @@ Project: TaskRelay   Step: W5.2 (the claim and delayed jobs in front)   Last upd
 | W4.6 | `docs: chaos run on my own laptop` (not in the plan), then the tag `v0.1-core` | done |
 | W5.1 | `feat(queue): queue settings, pause and resume` | done |
 | W5.2 | `perf(claim): visit one priority after the other, and plan the claim once` (not in the plan) | done |
-| W5.3 | `test(keys): five keys, twelve workers, no overlapping executions` | next |
+| W5.3 | `test(keys): five keys, twelve workers, no overlapping executions` | done |
+| W5.4 | `fix(keys): a handler that asks right after a freeze is told that its lease is lost` (not in the plan) | next |
+| W5.5 | `fix(api): refuse unknown parameters and unread bodies on every endpoint` (not in the plan) | |
 | W6 | cron schedules, missed runs, daylight saving | |
 | W7 | metrics and dashboard, `max_runtime`, retention | |
 | W8 | benchmarks, bloat experiment, README and docs; tag `v1.0` | |
@@ -177,12 +179,22 @@ Project: TaskRelay   Step: W5.2 (the claim and delayed jobs in front)   Last upd
 | 2026-12-25 | Build sandbox | W5.2: a plan made while the table was tiny, and then 100,000 jobs at once | 7 to 50 ms per claim until autovacuum's next look at the table, within a minute. That was so before too. On a new database that has never been analyzed, claims without a key got worse for that minute: 7.5 ms instead of 0.64. An open question in design.md, section 9, for week 8 |
 | 2026-12-25 | Build sandbox | W5.2: 72 mutants of the two claims and of what lets them be planned once | 70 of 72 caught. The 2 survivors are known since P4: without `id` in the `ORDER BY` the index returns the same order anyway. The mutants of one claim at a time showed that nobody tested the keyed claim's token, its `started_at`, the length of its lease and which rows it locks. Two tests more |
 | 2026-12-25 | Build sandbox | W5.2: `scripts/chaos.sh --jobs 20000 --kills 8` | clean. 8 kills hit 31 running jobs, 88 attempts ended with their worker, 20,000 effects for 20,000 jobs |
+| 2026-12-25 | Build sandbox | W5.3: `./mvnw verify` in a clean folder with an empty Maven cache | 564 tests green (435 in the core, 129 in the app) in 4 min 32 s |
+| 2026-12-25 | Build sandbox | W5.3: five keys, 300 jobs and twelve workers, 12 times, and 8 times with six busy loops on the two cores | green each time, no two handlers of one key at once. The unique index refused 38 to 72 claims per run, and 16 to 50 under load. In the first version of the test the keys took turns and only 3 to 13 were refused, so a run without any was only a matter of time |
+| 2026-12-25 | Build sandbox | W5.3: a frozen worker with a keyed job | two handlers of one key at once, although only one job is `running`. No bug, but more than the docs admitted. They say now what a key guarantees and what not (design.md, section 6) |
+| 2026-12-25 | Build sandbox | W5.3: `ChaosTest`, with a third of the jobs keyed | clean. 27 to 122 times per run two handlers of one key were there at once, each time because the first one's worker had been frozen past its lease. The count that the transactional handlers keep for each key was right for all 25 keys |
+| 2026-12-25 | Build sandbox | W5.3: the same tests with the keys' protection taken away | Without the unique index: all three chaos tests and the one with five keys red. In the first version the keys took turns, and one of the three stayed green, so four jobs of a key come in a row now. Without the condition in the claim, but with the index: only the test with five keys is red, because different keys don't get to run side by side |
+| 2026-12-25 | Build sandbox | W5.3: `ChaosTest`, `SmallChaosTest`, `MutantsTest` and `SerializationKeyTest`, three times, and four times with six busy loops | green |
+| 2026-12-25 | Build sandbox | W5.3: `scripts/chaos.sh --keys 50` with 20,000 jobs and 8 kills | clean. 27 running jobs hit, 17 of them with a key |
+| 2026-12-25 | Build sandbox | W5.3: the same script against a queue without the keys' protection, 3,000 jobs | red: 1,101 of 1,500 jobs with a key were begun while another one of their key was worked on. In the first version of the option it was a single one, because the keys took turns and the workers hardly ever wanted the same key. Ten jobs of a key come in a row now |
+| 2026-12-25 | Build sandbox | W5.3: `--keys 50` with each kind of handler, 5,000 jobs and 4 kills | `effect` clean; `effect_plain` red because of its double effects, as always; `effect_idempotent` red at first, with 433 jobs side by side, and that was the script's mistake: it took the time of an effect that a killed worker had left for the time at which the job was done again. It only looks at effects of the attempt that succeeded now, and this one is clean too. Without the protection it's still red (1,172 and 1,198 of 1,500) |
 
 ## This step
 
-Done:      Delayed jobs of a higher priority don't slow the claim any more, however many there are.
-Next:      W5.3: serialization keys with twelve workers, in the chaos runs, and with a worker that freezes.
+Done:      What a serialization key guarantees is tested with twelve workers, in both chaos runs and with a frozen worker,
+           and the docs promise exactly that and no more.
+Next:      W5.4: a handler that asks right after a freeze whether its lease is lost may hear that all is well.
 Blocked:   Nothing.
-Not run yet: CI for this commit.
+Not run yet: CI for this commit, and the nightly run with keys.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
            concurrency limits per type, LedgerCore's webhooks on TaskRelay).

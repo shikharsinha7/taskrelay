@@ -16,15 +16,19 @@ import io.github.shikharsinha7.taskrelay.support.TestQueue;
 import io.github.shikharsinha7.taskrelay.worker.Worker;
 import java.io.IOException;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.ExecutorService;
@@ -39,6 +43,11 @@ import java.util.stream.Collectors;
  *
  * <p>Each handler writes one row to {@code effects} per job, and the {@link Kind} says how. A worker that dies is replaced at
  * once, as an orchestrator would.
+ *
+ * <p>If the run has keys, every third job gets one of them. For those jobs the run also writes down when each handler began and ended,
+ * because the database only knows which job is "running", and a frozen worker's handler isn't, although it's still there. And a
+ * transactional handler counts the jobs of its key in the clumsiest way there is: it reads the count, adds one and writes it back. If
+ * two of them ever did that at the same time and both committed, the count would be too low.
  */
 final class ChaosRun {
 
@@ -59,6 +68,7 @@ final class ChaosRun {
     private final int workers;
     private final Odds odds;
     private final WakeUp wakeUp;
+    private final int keys;
     private final long seed;
 
     private final TestDatabase database = TestDatabase.createMigrated();
@@ -66,23 +76,37 @@ final class ChaosRun {
     private final ExecutorService cleaners = Executors.newVirtualThreadPerTaskExecutor();
     private final Queue<Throwable> problems = new ConcurrentLinkedQueue<>();
     private final LongAdder timesWorked = new LongAdder();
+    private final Map<Long, String> keyOfJob = new ConcurrentHashMap<>();
+    private final Queue<HandlerRun> keyedRuns = new ConcurrentLinkedQueue<>();
     private final Map<String, Integer> foundOnWakingUp = new ConcurrentSkipListMap<>();
 
-    ChaosRun(Kind kind, int jobs, int workers, Odds odds, WakeUp wakeUp, long seed) {
+    /** @param keys how many serialization keys share a third of the jobs. 0: no job has a key */
+    ChaosRun(Kind kind, int jobs, int workers, Odds odds, WakeUp wakeUp, int keys, long seed) {
         this.kind = kind;
         this.jobs = jobs;
         this.workers = workers;
         this.odds = odds;
         this.wakeUp = wakeUp;
+        this.keys = keys;
         this.seed = seed;
     }
 
     /**
-     * What the run left behind, according to the database. Only {@code enqueued} and {@code timesWorked} are the test's own
-     * count.
+     * What the run left behind, according to the database. Only {@code enqueued}, {@code timesWorked} and {@code keyedRuns} are
+     * what the test itself has seen.
+     *
+     * @param countPerKey what the transactional handlers have counted, for each key
      */
     record Result(List<Long> enqueued, List<Row> jobs, List<Row> attempts, long effects, Map<String, List<Row>> violations,
-            long timesWorked, Duration time) {
+            Map<String, Long> countPerKey, long timesWorked, List<HandlerRun> keyedRuns, Duration time) {
+    }
+
+    /** One run of a handler of a job with a key, from its first line to its last, in {@code System.nanoTime()}. */
+    record HandlerRun(String key, long jobId, int attempt, long began, long ended) {
+    }
+
+    /** Two runs of one key at the same time. */
+    record Overlap(HandlerRun first, HandlerRun second) {
     }
 
     Result run() throws Exception {
@@ -91,6 +115,8 @@ final class ChaosRun {
         // be frozen at once, each until somebody takes its job, and nobody is left to do that.
         try (Quiet _ = new Quiet(); TestQueue queue = TestQueue.create(database, 20, 1); // a lease of one second
                 Reaper _ = Reaper.start(database.dataSource(), Duration.ofMillis(200))) {
+            queue.execute("CREATE TABLE counts (key TEXT PRIMARY KEY, jobs INT NOT NULL)");
+            queue.execute("INSERT INTO counts SELECT 'key-' || n, 0 FROM generate_series(1, ?) AS n", keys);
             queue.execute("CREATE TABLE effects (job_id BIGINT NOT NULL" + switch (kind) {
                 case TRANSACTIONAL -> " REFERENCES jobs (id))"; // so an open transaction has a hold on its job's row
                 case PLAIN -> ")";
@@ -111,8 +137,9 @@ final class ChaosRun {
 
             return new Result(enqueued, queue.rows("SELECT * FROM jobs ORDER BY id"),
                     queue.rows("SELECT * FROM job_attempts ORDER BY job_id, attempt_no"),
-                    queue.row("SELECT count(*) AS n FROM effects").number("n"), violations(), timesWorked.sum(),
-                    Duration.between(start, Instant.now()));
+                    queue.row("SELECT count(*) AS n FROM effects").number("n"), violations(),
+                    queue.rows("SELECT key, jobs FROM counts").stream().collect(Collectors.toMap(row -> row.text("key"), row -> row.number("jobs"))),
+                    timesWorked.sum(), List.copyOf(keyedRuns), Duration.between(start, Instant.now()));
         }
     }
 
@@ -133,7 +160,14 @@ final class ChaosRun {
             while (enqueued.size() < jobs) {
                 if (ready(queue) < 5 * workers) {
                     for (int i = 0; i < 10 * workers && enqueued.size() < jobs; i++) {
-                        enqueued.add(client.enqueue(connection, JobSpec.of("chaos").queue(queue.name()).build()).jobId());
+                        int number = enqueued.size();
+                        // four of one key in a row, so that the workers reach for the same key at the same time
+                        String key = keys > 0 && number % 3 == 0 ? "key-" + (1 + number / 12 % keys) : null;
+                        long id = client.enqueue(connection, JobSpec.of("chaos").queue(queue.name()).serializationKey(key).build()).jobId();
+                        if (key != null) {
+                            keyOfJob.put(id, key); // before the commit, so before anybody can claim it
+                        }
+                        enqueued.add(id);
                     }
                     connection.commit();
                 }
@@ -156,15 +190,30 @@ final class ChaosRun {
     private void register(Worker.Builder worker, Machine machine, TestQueue queue) {
         switch (kind) {
             case TRANSACTIONAL -> worker.transactionalHandler("chaos", (job, transaction) ->
-                    live(job, machine, queue, () -> insertEffect(transaction, job, "")));
+                    live(job, machine, queue, () -> {
+                        insertEffect(transaction, job, "");
+                        countTheJob(transaction, job);
+                    }));
             case PLAIN -> worker.handler("chaos", job -> live(job, machine, queue, () -> onItsOwn(machine, job, "")));
             case IDEMPOTENT -> worker.handler("chaos", job ->
                     live(job, machine, queue, () -> onItsOwn(machine, job, " ON CONFLICT DO NOTHING")));
         }
     }
 
-    /** One run of the handler, from beginning to end or to wherever fate lets it get. */
     private void live(JobContext job, Machine machine, TestQueue queue, Work work) throws Exception {
+        long began = System.nanoTime();
+        try {
+            liveAsPlanned(job, machine, queue, work);
+        } finally {
+            String key = keyOfJob.get(job.jobId());
+            if (key != null) {
+                keyedRuns.add(new HandlerRun(key, job.jobId(), job.attempt(), began, System.nanoTime()));
+            }
+        }
+    }
+
+    /** One run of the handler, from beginning to end or to wherever fate lets it get. */
+    private void liveAsPlanned(JobContext job, Machine machine, TestQueue queue, Work work) throws Exception {
         Fate fate = Fate.of(seed, job.jobId(), job.attempt(), odds);
         Thread.sleep(fate.work());
         if (fate.afterTheWork() || fate.what() == What.WORKS) {
@@ -203,6 +252,22 @@ final class ChaosRun {
     private void insertEffect(Connection connection, JobContext job, String conflict) throws SQLException {
         TestQueue.execute(connection, "INSERT INTO effects (job_id) VALUES (?)" + conflict, job.jobId());
         timesWorked.increment();
+    }
+
+    /** The transaction of another run that has written this row and is still open makes this one wait, a frozen one's too. */
+    private void countTheJob(Connection transaction, JobContext job) throws SQLException {
+        String key = keyOfJob.get(job.jobId());
+        if (key != null) {
+            int jobs;
+            try (PreparedStatement read = transaction.prepareStatement("SELECT jobs FROM counts WHERE key = ?")) {
+                read.setString(1, key);
+                try (ResultSet row = read.executeQuery()) {
+                    row.next();
+                    jobs = row.getInt(1);
+                }
+            }
+            TestQueue.execute(transaction, "UPDATE counts SET jobs = ? WHERE key = ?", jobs + 1, key);
+        }
     }
 
     private void onItsOwn(Machine machine, JobContext job, String conflict) throws SQLException {
@@ -278,6 +343,20 @@ final class ChaosRun {
         }
     }
 
+    /** Every two runs of one key that were there at the same time, the one that began earlier first. */
+    static List<Overlap> overlaps(Result result) {
+        List<Overlap> overlaps = new ArrayList<>();
+        result.keyedRuns().stream().collect(Collectors.groupingBy(HandlerRun::key)).values().forEach(runs -> {
+            List<HandlerRun> inOrder = runs.stream().sorted(Comparator.comparingLong(HandlerRun::began)).toList();
+            for (int i = 0; i < inOrder.size(); i++) {
+                for (int k = i + 1; k < inOrder.size() && inOrder.get(k).began() - inOrder.get(i).ended() < 0; k++) {
+                    overlaps.add(new Overlap(inOrder.get(i), inOrder.get(k)));
+                }
+            }
+        });
+        return overlaps;
+    }
+
     /** An unplanned loss is a healthy job whose lease ended all the same. On a machine that isn't overloaded there are none. */
     String summary(Result result) {
         Map<String, Long> planned = result.attempts().stream()
@@ -288,7 +367,8 @@ final class ChaosRun {
         return "%s, %d s: %d jobs, %d attempts %s, unplanned losses %d, work done %d times, %d effects, violations %s. "
                 .formatted(this, result.time().toSeconds(), result.jobs().size(), result.attempts().size(), planned,
                         unplanned, result.timesWorked(), result.effects(), result.violations().keySet())
-                + "Stalled workers woke up and found their job " + foundOnWakingUp;
+                + "Stalled workers woke up and found their job " + foundOnWakingUp + ". %d jobs had one of %d keys, and %d times two handlers of one key were there at once"
+                .formatted(keyOfJob.size(), keys, overlaps(result).size());
     }
 
     @Override

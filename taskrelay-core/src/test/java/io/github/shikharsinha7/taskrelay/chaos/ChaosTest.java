@@ -8,13 +8,15 @@ import io.github.shikharsinha7.taskrelay.chaos.ChaosRun.WakeUp;
 import io.github.shikharsinha7.taskrelay.chaos.Fate.Odds;
 import io.github.shikharsinha7.taskrelay.chaos.Fate.What;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
  * Twelve workers, 3,000 jobs and a lease of one second. Of a hundred runs of a handler about two end with the death of their
  * worker, two outlive their lease in a frozen worker, and five fail. Once with each kind of handler, each in a database of its
- * own.
+ * own. A third of the jobs have a serialization key, one of 25.
  *
  * <p>Here the workers share one JVM, and they die where the test wants them to, inside a handler. scripts/chaos.sh kills whole
  * processes, wherever they happen to be.
@@ -25,17 +27,22 @@ class ChaosTest {
     private static final int JOBS = 3000;
     private static final int WORKERS = 12;
     private static final Odds ODDS = new Odds(2, 2, 5);
+    private static final int KEYS = 25;
 
     /** One plan for all three: the same runs of the same jobs go wrong. -Dchaos.seed=... repeats the plan of an earlier run. */
     private static final long SEED = Long.getLong("chaos.seed", System.nanoTime());
 
-    /** The work and the completion are one transaction, so work that was done twice counts once. */
+    /**
+     * The work and the completion are one transaction, so work that was done twice counts once. And for the jobs of one key, what
+     * counts was done one after the other: each has read the count that the one before it has written.
+     */
     @Test
     void transactionalWorkCountsExactlyOnce() throws Exception {
         Result result = run(Kind.TRANSACTIONAL);
 
         assertThat(result.violations()).isEmpty();
         assertThat(result.effects()).isEqualTo(JOBS);
+        assertThat(result.countPerKey()).hasSize(KEYS).allSatisfy((key, count) -> assertThat(count).as(key).isEqualTo(JOBS / 3 / KEYS));
     }
 
     /** No better protected than the plain one, but doing it again changes nothing. */
@@ -62,7 +69,7 @@ class ChaosTest {
 
     /** What holds for every kind of handler: no job is lost, and everything that was planned has happened. */
     private Result run(Kind kind) throws Exception {
-        ChaosRun chaos = new ChaosRun(kind, JOBS, WORKERS, ODDS, WakeUp.ANY_TIME, SEED);
+        ChaosRun chaos = new ChaosRun(kind, JOBS, WORKERS, ODDS, WakeUp.ANY_TIME, KEYS, SEED);
         System.out.println(chaos + " begins"); // now, because a run that hangs never gets to its summary
         Result result = chaos.run();
         System.out.println(chaos.summary(result));
@@ -77,7 +84,21 @@ class ChaosTest {
         assertThat(outcomesOf(What.FAILS, result, chaos)).as("failures, %s", chaos).hasSizeGreaterThan(50).contains("failed")
                 .doesNotContain("succeeded");
         assertThat(result.timesWorked()).as("how often the work was done, %s", chaos).isGreaterThan(JOBS);
+        checkTheKeys(result, chaos);
         return result;
+    }
+
+    /**
+     * The promise of a serialization key, as far as it goes: two handlers of one key are there at the same time only if the first one's
+     * worker has lost its lease. That happens here, and it has to, or this check would have nothing to look at.
+     */
+    private static void checkTheKeys(Result result, ChaosRun chaos) {
+        Map<List<Long>, String> outcomes = result.attempts().stream().collect(Collectors.toMap(
+                attempt -> List.of(attempt.number("job_id"), attempt.number("attempt_no")), attempt -> attempt.text("outcome")));
+
+        assertThat(ChaosRun.overlaps(result)).as("two handlers of one key at once, %s", chaos).isNotEmpty()
+                .allSatisfy(overlap -> assertThat(outcomes.get(List.of(overlap.first().jobId(), (long) overlap.first().attempt())))
+                        .isIn("fenced", "lease_expired"));
     }
 
     /** How the attempts ended that were to end like this. */

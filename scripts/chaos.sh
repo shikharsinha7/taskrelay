@@ -8,6 +8,8 @@
 #                                                       has to end red: this handler's work isn't protected, and it shows
 #   ./scripts/chaos.sh --jobs 5000 --kills 4 --sabotage "DELETE FROM jobs WHERE id = 77"
 #                                                       has to end red too: runs that SQL just before the checks
+#   ./scripts/chaos.sh --keys 50                        every second job has one of 50 serialization keys. Then it also checks
+#                                                       that no two jobs of one key were worked on at the same time
 #
 # It has containers and a database of its own (Compose project "taskrelay-chaos"). The database of "docker compose up" isn't
 # touched. After a clean run its own is deleted. After any other it is kept, so that you can look into it, and the next
@@ -18,7 +20,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-JOBS=100000 WORKERS=4 KILLS=20 POISON=5 WORK_MS=20 HANDLER=effect LEASE=10 PATIENCE=180
+JOBS=100000 WORKERS=4 KILLS=20 POISON=5 WORK_MS=20 HANDLER=effect LEASE=10 PATIENCE=180 KEYS=0
 SEED=$((RANDOM * 32768 + RANDOM)) SABOTAGE='' FRESH=no BUILD=yes KEEP=no
 readonly PROJECT=taskrelay-chaos SLOTS=5 # SLOTS is the app's default (taskrelay.worker.slots)
 
@@ -48,6 +50,7 @@ while [[ $# -gt 0 ]]; do
     --work-ms) WORK_MS=$value ;;   # how long a handler goes on after its INSERT, so that a kill lands there
     --lease) LEASE=$value ;;       # seconds
     --patience) PATIENCE=$value ;; # give up after so many seconds in which no job ended
+    --keys) KEYS=$value ;;         # 0: no job has a serialization key
     --seed) SEED=$value ;;         # the same moments and pills again. What each kill hits is still up to the machine
     *) cannot_run "unknown option: $option" ;;
   esac
@@ -55,7 +58,13 @@ done
 ((JOBS > 0 && WORKERS > 0 && KILLS > 0)) || cannot_run "--jobs, --workers and --kills must be at least 1"
 ((PATIENCE >= 2 * LEASE + 30)) || cannot_run "--patience must be longer than it takes to take a job back, $((2 * LEASE + 30)) s with this lease"
 ((JOBS >= 10 * (KILLS + POISON))) || cannot_run "too few jobs for $KILLS kills and $POISON poison pills"
-case $HANDLER in effect | effect_plain | effect_idempotent) ;; *) cannot_run "unknown handler: $HANDLER" ;; esac
+((JOBS >= 20 * KEYS)) || cannot_run "too few jobs for $KEYS keys. Every key needs 20"
+case $HANDLER in # and the table with one row for each time it did its work
+  effect) EFFECTS=effects_txn ;;
+  effect_plain) EFFECTS=effects_plain ;;
+  effect_idempotent) EFFECTS=effects_idem ;;
+  *) cannot_run "unknown handler: $HANDLER" ;;
+esac
 RANDOM=$((SEED % 32768))
 
 compose() { docker compose -p "$PROJECT" -f docker-compose.yml -f scripts/chaos.compose.yml "$@"; }
@@ -99,9 +108,13 @@ compose up -d --wait --no-build postgres api >/dev/null 2>&1 || { compose logs -
 POSTGRES=$(compose ps -q postgres)
 
 say "enqueueing $JOBS jobs of type $HANDLER"
+key_of_job=NULL
+# Ten jobs of one key in a row, so that the workers really reach for the same key at the same time. With the keys taking turns
+# they hardly ever would, and the run would be clean without any protection.
+((KEYS == 0)) || key_of_job="CASE WHEN n % 2 = 0 THEN 'key-' || n / 20 % $KEYS END"
 sql "UPDATE queues SET lease_seconds = $LEASE WHERE name = 'default'" >/dev/null
-sql "INSERT INTO jobs (queue, type, payload, max_attempts)
-     SELECT 'default', '$HANDLER', jsonb_build_object('n', n, 'work_ms', $WORK_MS), 20
+sql "INSERT INTO jobs (queue, type, payload, max_attempts, serialization_key)
+     SELECT 'default', '$HANDLER', jsonb_build_object('n', n, 'work_ms', $WORK_MS), 20, $key_of_job
      FROM generate_series(1, $JOBS) AS n" >/dev/null
 
 # ---------------------------------------------------------------- 2. kill, replace, repeat, until every job is over
@@ -210,6 +223,25 @@ hit=$(sql "SELECT count(*) FROM job_attempts
            WHERE split_part(worker_id, ':', 1) IN (''$victims) AND (outcome IS NULL OR outcome = 'lease_expired')")
 ((hit > 0)) || problems+=("no kill hit a running job, so this run proves nothing")
 
+# Whether two jobs of one key ever ran at the same time can't be seen in the end, when nothing is running. But each effect has the
+# time at which its transaction began, and each job the time at which it was completed. In between somebody was working on it. A
+# killed worker's attempts aren't in here. They ended with it, and the next job of the key had to wait for the lease. So an effect
+# only counts if it's from the attempt that succeeded: effect_idempotent may have found the one that a killed worker had left.
+if ((KEYS > 0)); then
+  hit_with_key=$(sql "SELECT count(*) FROM job_attempts a JOIN jobs j ON j.id = a.job_id
+                      WHERE split_part(a.worker_id, ':', 1) IN (''$victims) AND (a.outcome IS NULL OR a.outcome = 'lease_expired')
+                        AND j.serialization_key IS NOT NULL")
+  ((hit_with_key > 0)) || problems+=("no kill hit a job with a key, so this run proves nothing about keys")
+  side_by_side=$(sql "SELECT count(*) FROM (
+      SELECT began, max(ended) OVER (PARTITION BY key ORDER BY began ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS last_end
+      FROM (SELECT j.serialization_key AS key, max(e.applied_at) AS began, j.finished_at AS ended
+            FROM jobs j JOIN job_attempts a ON a.job_id = j.id AND a.outcome = 'succeeded'
+              JOIN $EFFECTS e ON e.job_id = j.id AND e.applied_at >= a.started_at
+            WHERE j.serialization_key IS NOT NULL GROUP BY j.id) AS work) AS in_order
+      WHERE began < last_end")
+  expect "jobs that were begun while another one of their key was worked on" 0 "$side_by_side"
+fi
+
 # Two ways to fail: a row is a broken promise, and an error means that nobody looked.
 if violations=$(docker exec -i "$POSTGRES" psql -U relay_owner -d taskrelay -XAt <scripts/verify.sql 2>&1); then
   verdict="$(grep -c '^-- name: ' scripts/verify.sql) queries, no violation"
@@ -237,6 +269,7 @@ version=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
                              FROM (SELECT type, status, count(*) AS n FROM jobs GROUP BY 1, 2) AS t"); enqueued $JOBS + $POISON"
   echo "Kills:        $kills SIGKILLs hit $hit running jobs; $deaths more workers died by themselves, of which the poison pills explain up to $((3 * POISON))"
   [[ $hit == "$seen" ]] || echo "              (right after the kills it was $seen; if that's far off, something is wrong with this script)"
+  ((KEYS == 0)) || echo "Keys:         every second job has one of $KEYS serialization keys. $hit_with_key of the jobs hit had one. $side_by_side jobs were begun while another one of their key was worked on"
   echo "Attempts:     $(sql "SELECT string_agg(n || ' ' || outcome, ', ' ORDER BY n DESC)
                              FROM (SELECT coalesce(outcome, 'open') AS outcome, count(*) AS n FROM job_attempts GROUP BY 1) AS t")"
   echo "Effects:      $(sql "SELECT count(*) || ' for ' || count(DISTINCT job_id) || ' different jobs' FROM effects")"

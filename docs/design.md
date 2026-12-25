@@ -65,8 +65,8 @@ A worker never sleeps through a backoff.
 | | `dedupe_key` | `enqueue_key` | `serialization_key` |
 |---|---|---|---|
 | Question it answers | Is this work already waiting or running? | Did this request already create a job? | May this run right now? |
-| Scope | While a job with the key is `queued` or `running` | For as long as the job exists | One `running` job per key |
-| Typical use | "Rebuild the report for customer 7", however many triggers arrive | A producer that timed out and retries | Never two jobs on one account at once |
+| Scope, always within one queue | While a job with the key is `queued` or `running` | For as long as the job exists | One `running` job per key |
+| Typical use | "Rebuild the report for customer 7", however many triggers arrive | A producer that timed out and retries | Jobs on one account shouldn't get in each other's way. Section 6 says how far that goes |
 | Enforced by | Partial unique index | Unique index | Partial unique index |
 
 **Migrations.**
@@ -111,7 +111,7 @@ anything looks just like a healthy database.
 | T-INV-4 | `attempts` equals the number of attempt rows and the highest attempt number, and never passes `max_attempts`. A running job has exactly one open attempt, with the current token; any other job has none. | The claim writes both in one statement; `UNIQUE (job_id, attempt_no)`; CHECK `jobs_attempts_bounded` | `v_attempts_consistent`, `v_open_attempts`; mutants M6, M7 |
 | T-INV-5 | No job is lost or stuck. Once producers stop and the workers have had time to drain, every job is `succeeded`, `dead` or `cancelled`. | Leases and the reaper. This is a promise about time, so no constraint can hold it | Chaos test; `v_nothing_left_behind`, `v_stale_leases` |
 | T-INV-6 | At most one `queued` or `running` job per `(queue, dedupe_key)`. At most one job per `(queue, enqueue_key)`. | Unique indexes | Dedupe tests, one call at a time and 16 threads at once; `v_dedupe_unique`, `v_enqueue_key_unique` |
-| T-INV-7 | At most one `running` job per `(queue, serialization_key)`. | Partial unique index | Five keys, twelve workers, no overlap; `v_one_running_per_key` |
+| T-INV-7 | At most one `running` job per `(queue, serialization_key)`. This is about rows. A handler that has lost its lease can still be there when the next one of its key begins | Partial unique index | Five keys, twelve workers, handlers timed from the inside; chaos runs with keys; a staged frozen worker; `v_one_running_per_key` |
 | T-INV-8 | With a transactional handler, every `succeeded` job has exactly one effect and no other job has any. | The effect and the fenced `complete` commit together | `v_effect_exactly_once`, `v_effect_without_success` after chaos. The plain handler must fail the first one, which shows the check works |
 | T-INV-9 | After failed attempt `a`, the job waits between 2^(a-1) and 2^a seconds, never more than 4,096. A replay starts this count again. | `retry_delay()` in SQL | 2,000 draws at several values of `a` |
 | T-INV-10 | A dead job says why and when. A replay keeps the history and grants as many attempts as the job was enqueued with. | CHECKs; the `replay_dead` statement | `v_dead_have_reason`; replay tests |
@@ -125,8 +125,11 @@ anything looks just like a healthy database.
 - **That two workers never run the same job at the same moment.** A frozen worker doesn't know it has been replaced.
   The promise is that only one of them can record a result.
 - **Order.** Jobs are claimed by priority, then `run_at`, then id, but they finish in any order, and a retry goes behind
-  newer work. What a priority does promise is in section 6. This is true within a `serialization_key` too: it means
-  "never at once", not "in sequence".
+  newer work. What a priority does promise is in section 6. Within a `serialization_key` it's the same: they don't run
+  in sequence.
+- **That two handlers of one `serialization_key` are never at work at the same time.** Only one of their jobs is
+  `running`. But a worker that froze past its lease and wakes up goes on with a job that isn't running any more, and by
+  then the next job of the key may be. Section 6 says what is left of the promise.
 - **That a trigger absorbed by `dedupe_key` is seen.** If the job with that key is already running, it may have read the
   old data before the trigger arrived. Work that must see every change shouldn't use `dedupe_key`.
 - **An `enqueue_key` for ever.** It's remembered until the job is purged, by default 7 days after it finishes.
@@ -182,6 +185,7 @@ plan; the rest came up while writing this document.
 | T-F-40 | A worker that is shutting down is killed before it has given its jobs back | As after any crash: the leases end, and the attempts count. Avoided by giving it more time than it needs | Expired leases during deploys |
 | T-F-41 | A queue is paused while a worker is claiming from it | That claim has seen the queue as it was and may still take its jobs, just after the pause has returned. Every claim that begins later takes nothing | `depth.running` in the answer to the pause, and again a moment later |
 | T-F-42 | A type of job with a high priority is down, and all its jobs wait for their next attempt in front of the others | The claim visits one priority after the other and reads only ready jobs, so the backlog doesn't slow it down (section 7) | Claim latency |
+| T-F-43 | A worker freezes with a keyed job past its lease, and wakes up while the next job of the key is at work | Two handlers of one key, although only one job is `running`. In a transactional handler the late one's work is rolled back, and the next one waits at the rows it has locked. Other work can mix (section 6) | `taskrelay_fenced_total` |
 
 ## 6. API
 
@@ -227,6 +231,27 @@ about it, and not wonder why its job runs at once.
 - It doesn't count between queues either. A worker with several serves them in turns.
 - A job that is running is never interrupted for a more urgent one.
 - A job that isn't urgent can wait for ever (T-F-11).
+
+**Serialization key.** Of the jobs of a queue that have the same key, one at most is `running`. The database enforces
+that, and it's all that it can enforce. What it means for the handlers:
+
+- *As long as no worker loses a lease,* it means that at most one handler of the key is at work, and the next one begins
+  after it has ended.
+- *A worker that freezes for longer than its lease* breaks that. For the database its job isn't running any more, so the
+  key is free, and the next job begins. Then the first worker wakes up, and its handler goes on where it was. Now
+  there are two. A handler that ignores the interrupt when its worker is closed can cause the same.
+- *With a transactional handler nothing of that counts.* The late one can't complete its job, so its transaction is
+  rolled back. What is committed for one key was done one job after the other, each after the one before had committed.
+  If the frozen transaction has locked rows that the next job needs, the next job waits for it, until the frozen worker
+  wakes up or PostgreSQL ends its transaction (`idle_in_transaction_session_timeout`, 60 s in Compose).
+- *Work outside the job's transaction* can mix with the next job's: a file, another service, a commit of its own. A
+  handler can ask `throwIfLeaseLost()` right before it does something that can't be undone. That makes the gap
+  small. It doesn't close it, because a process can also freeze between the question and the deed. Only the
+  other side can close it, by refusing whoever comes too late.
+
+There is no order within a key: a job that failed waits for its backoff, and the others go first. And if a worker dies,
+its key is blocked until the lease has ended and a reaper has come by, 35 s at most with the default settings. All other
+keys go on.
 
 **Queue settings.** What a `PUT` leaves out, or sends as `null`, stays as it is. A new queue gets the defaults: 20
 attempts, a lease of 30 s, not paused. By the book a `PUT` replaces everything. Here that would mean: somebody makes the
@@ -530,7 +555,10 @@ would never run, and nobody would know).
 
 **Keyed claims.** `claim_keyed` takes one job whose key has nothing running. Two workers can still pick two jobs of one
 key at the same moment; the unique index refuses the second with SQLSTATE `23505`, and that worker tries again, three
-times at most before it leaves the keyed jobs to the others until its next poll.
+times at most before it leaves the keyed jobs to the others until its next poll. That happens all the
+time: twelve workers that shared 300 jobs of five keys lost 38 to 72 such races in the build sandbox, where two
+claims at the same moment always wanted the same key, and 3 to 13 where they usually didn't. A lost race costs one short
+statement.
 
 **A cron tick**, in one transaction: lock the due schedules (`SKIP LOCKED`); work out which due times have passed; apply
 the policy; for each one, insert the slot and, if that inserted a row, enqueue the job and link it; move `next_run_at`
@@ -572,8 +600,9 @@ and long everywhere else, so a slow machine can't expire one by accident.
    `max_runtime`.
 5. **Concurrency tests.** 20,000 jobs and 16 workers, each job claimed once (W1.3); the order in which one slot and
    twelve workers start jobs of 21 priorities (W5.1); a claim held up in the middle while its queue is paused (W5.1);
-   five keys, 300 jobs and 12 workers, no overlap; 16 threads enqueuing one key; three competing schedulers under each
-   policy.
+   five keys, 300 jobs and 12 workers, with the handlers' own times and the lost races counted (W5.3); a worker that
+   freezes with a keyed job and wakes up while the next one is at work (W5.3); 16 threads enqueuing one key; three
+   competing schedulers under each policy.
 6. **Chaos.** In the build (W4.1): 12 real workers, 3,000 jobs, a 1 s lease; per run of a handler about 2% vanish
    holding the claim, 2% stall past the lease, 5% fail. Once with each kind of handler, then all twelve queries. The
    transactional and the idempotent handler must be clean; the plain one must be flagged. Five things make the result
@@ -589,10 +618,16 @@ and long everywhere else, so a slow machine can't expire one by accident.
      that were enqueued.
    - *Producers and workers overlap.* A retried job goes to the end of the line. If all jobs were there from the start,
      that would be the end of the run, and a zombie would hardly ever meet the worker that took its place.
+   - *A third of the jobs have a serialization key,* one of 25 (W5.3). Four jobs of one key come in a row, so that the
+     workers really reach for the same key at the same moment. At the end no job is running, so a query can't say any
+     more whether two of one key ever were. The handlers write down when they begin and end. Two of one key may only
+     be there together if the first one's worker has lost its lease, and in every run some are, or there would be
+     nothing to check. The transactional handler also counts the jobs of its key by reading a number, adding one and
+     writing it back. If two of them had ever committed side by side, a number would be too low.
    - *One reaper never freezes*, like the one in the API's process. A frozen worker in this test sleeps until its job
-     has
-     been taken away. Now and then all twelve were frozen at once, and nobody was left to do that: about one run in 25
-     hung for two minutes. In production it's the same: if every process with a reaper is silent, nothing is taken back.
+     has been taken away. Now and then all twelve were frozen at once, and nobody was left to do that: about one run
+     in 25 hung for two minutes. In production it's the same: if every process with a reaper is silent, nothing is
+     taken back.
 
    Every night, and on demand (W4.4): `scripts/chaos.sh` against Compose, with 100,000 jobs, four worker containers of
    five threads, 20 `SIGKILL`s and five poison pills. In the build, workers die where the test wants them to, inside a
@@ -620,6 +655,15 @@ and long everywhere else, so a slow machine can't expire one by accident.
    - *It has a database of its own*, in a Compose project of its own. The sketch put its jobs into whatever database
      `docker compose up` was using. After a run that wasn't clean the database is kept, and the next run doesn't start
      until it's told to delete it.
+
+   With `--keys 50`, as every night since W5.3, every second job has one of 50 serialization keys, ten jobs of one key
+   in a row. Then the script checks two more things. A kill must have hit a job with a key. And for each key, the work
+   that counted must have been done one job after the other: it takes the time at which the effect's transaction
+   began, and the time at which its job was completed, both from the database's clock. A killed worker can't wake up,
+   so this holds for every kind of handler here. Without the option the run is the same as before, so older numbers
+   can be repeated. The ten in a row matter. In the first version the keys took turns, and with the index and the
+   condition in the claim taken away, one single job in 1,500 overlapped with another of its key. With luck
+   such a run is clean. With ten in a row it was 1,101 of 1,500.
 
    It has been seen going red. With `--handler effect_plain` it has to, because that handler's work isn't protected.
    `--sabotage` runs any SQL just before the checks, such as deleting one job in 100,000.

@@ -5,6 +5,10 @@ package io.github.shikharsinha7.taskrelay;
  * record that it's done, the job runs again. So doing it twice should change nothing, or not matter. For work that is SQL in
  * the queue's own database, {@link TransactionalJobHandler} does better.
  *
+ * <p>The same goes for a job with a serialization key. If its worker freezes for longer than the lease and then wakes up, this handler
+ * goes on while the next job of the key may be at work somewhere else. {@link JobContext#throwIfLeaseLost()} right before a step that
+ * can't be undone makes that unlikely, and not impossible.
+ *
  * <p>One instance serves all threads. Returning means success. Anything thrown means failure: the job is tried again later,
  * unless it is a {@link PermanentFailure} or was the last attempt.
  *

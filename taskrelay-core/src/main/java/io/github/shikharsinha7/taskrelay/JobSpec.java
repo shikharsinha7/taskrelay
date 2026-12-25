@@ -18,7 +18,8 @@ import java.util.Objects;
  * @param maxAttempts      1 to 100, or null for the queue's own setting. A replay grants as many again
  * @param dedupeKey        at most one waiting or running job per key: "is this work already pending?"
  * @param enqueueKey       at most one job per key for as long as the job exists: "did this request already create a job?"
- * @param serializationKey at most one running job per key: "may this run right now?"
+ * @param serializationKey at most one running job per key: "may this run right now?" Another job of the key can begin once the lease of
+ *                         this one is lost, and a worker that was only frozen may still be at it: see {@link JobHandler}
  */
 public record JobSpec(String queue, String type, String payload, int priority, Instant runAt, Duration delay,
         Integer maxAttempts, String dedupeKey, String enqueueKey, String serializationKey) {

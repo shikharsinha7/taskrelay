@@ -4,8 +4,10 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.concurrent.Callable;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 import org.postgresql.ds.PGSimpleDataSource;
 
@@ -50,15 +52,46 @@ public final class Hooks {
         });
     }
 
+    /** The same connections, except that somebody counts how often the named statement fails with this SQLSTATE. */
+    public static DataSource countingFailures(String statement, String sqlState, DataSource connections, AtomicInteger count) {
+        return new PGSimpleDataSource() {
+            @Override
+            public Connection getConnection() throws SQLException {
+                return wrap(connections.getConnection(), (method, arguments, call) -> {
+                    Object result = call.call();
+                    return result instanceof PreparedStatement prepared && ((String) arguments[0]).startsWith("/* " + statement + " */")
+                            ? countingFailures(prepared, sqlState, count) : result;
+                });
+            }
+        };
+    }
+
+    private static PreparedStatement countingFailures(PreparedStatement statement, String sqlState, AtomicInteger count) {
+        return wrap(PreparedStatement.class, statement, (method, arguments, call) -> {
+            try {
+                return call.call();
+            } catch (SQLException e) {
+                if (sqlState.equals(e.getSQLState())) {
+                    count.incrementAndGet();
+                }
+                throw e;
+            }
+        });
+    }
+
     private static Connection wrap(Connection connection, Hook hook) {
-        return (Connection) Proxy.newProxyInstance(Hooks.class.getClassLoader(), new Class<?>[] {Connection.class},
+        return wrap(Connection.class, connection, hook);
+    }
+
+    private static <T> T wrap(Class<T> type, T real, Hook hook) {
+        return type.cast(Proxy.newProxyInstance(Hooks.class.getClassLoader(), new Class<?>[] {type},
                 (proxy, method, arguments) -> hook.around(method, arguments, () -> {
                     try {
-                        return method.invoke(connection, arguments);
+                        return method.invoke(real, arguments);
                     } catch (InvocationTargetException e) {
                         throw (Exception) e.getCause();
                     }
-                }));
+                })));
     }
 
     private interface Hook {
