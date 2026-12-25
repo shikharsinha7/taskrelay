@@ -11,7 +11,8 @@ import java.util.Objects;
  *
  * @param type             names the handler that will run the job
  * @param payload          JSON for the handler, 64 KiB at most. For anything bigger, store it and pass a reference
- * @param priority         from -10 to 10, higher first
+ * @param priority         from -10 to 10, higher first. It counts among the jobs of a queue that have a serialization key, and among
+ *                         those that have none. Between the two kinds it doesn't: they take turns
  * @param runAt            not before this moment, or null for "now". From 1970 to 9999, and not together with a delay
  * @param delay            not before this long after the job is created, measured by the database's clock
  * @param maxAttempts      1 to 100, or null for the queue's own setting. A replay grants as many again

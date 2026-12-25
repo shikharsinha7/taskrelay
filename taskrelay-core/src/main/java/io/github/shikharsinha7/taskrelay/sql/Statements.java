@@ -2,9 +2,11 @@ package io.github.shikharsinha7.taskrelay.sql;
 
 import io.github.shikharsinha7.taskrelay.Job;
 import io.github.shikharsinha7.taskrelay.Job.Attempt;
+import io.github.shikharsinha7.taskrelay.JobQueue;
 import io.github.shikharsinha7.taskrelay.JobReader.Filter;
 import io.github.shikharsinha7.taskrelay.JobReader.JobWithAttempts;
 import io.github.shikharsinha7.taskrelay.JobSpec;
+import io.github.shikharsinha7.taskrelay.QueueSettings;
 import io.github.shikharsinha7.taskrelay.worker.ClaimedJob;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -194,6 +196,25 @@ public final class Statements {
 
     public boolean queueExists(Connection connection, String queue) throws SQLException {
         return query("find_queue", connection).set("queue", queue).first(row -> true).isPresent();
+    }
+
+    /** By name. With a name only that queue, if it's there; with null all of them. */
+    public List<JobQueue> listQueues(Connection connection, String queue) throws SQLException {
+        return query("list_queues", connection).set("queue", queue).list(row -> new JobQueue(row.getString("name"),
+                row.getInt("max_attempts"), Duration.ofSeconds(row.getLong("lease_seconds")), row.getBoolean("paused"),
+                instant(row, "created_at"), row.getLong("queued"), row.getLong("running"), row.getLong("dead")));
+    }
+
+    /** With the default settings. False if there is a queue with this name already. */
+    public boolean createQueue(Connection connection, String queue) throws SQLException {
+        return query("create_queue", connection).set("queue", queue).first(row -> true).isPresent();
+    }
+
+    /** Changes the settings that aren't null. False if there is no such queue. */
+    public boolean changeQueue(Connection connection, String queue, QueueSettings settings) throws SQLException {
+        return query("change_queue", connection).set("queue", queue).set("max_attempts", settings.maxAttempts())
+                .set("lease_seconds", settings.lease() == null ? null : settings.lease().toSeconds())
+                .set("paused", settings.paused()).first(row -> true).isPresent();
     }
 
     /** The job and its attempts, first to last, from the same moment. Empty if there is no such job. */

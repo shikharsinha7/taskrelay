@@ -33,7 +33,7 @@ job, and deliberately broken copies of the SQL that the tests have to catch.
 
 | Entity | Table | What it holds | Rules that matter |
 |---|---|---|---|
-| Queue | `queues` | Name, `max_attempts`, `lease_seconds`, `paused` | The only place the lease length is configured. The claim reads it from here, so there is no copy to go stale |
+| Queue | `queues` | Name, `max_attempts`, `lease_seconds`, `paused` | The only place the lease length is configured. The claim reads it from here, so there is no copy to go stale. What a change means for jobs that are there already is in section 6 |
 | Job | `jobs` | Type, JSON payload, status, priority, `run_at`, attempts, the current lease, the three keys | One row for the job's whole life. The row decides who owns it, never a worker's memory |
 | Attempt | `job_attempts` | One row per claim: who, which token, when, how it ended | Numbered 1, 2, 3, … per job. Tells "the worker died" from "the worker was slow and came back" |
 | Worker | `workers` | Process id, queues, last sign of life | For dashboards only. Leases decide ownership, not this table |
@@ -125,10 +125,13 @@ anything looks just like a healthy database.
 - **That two workers never run the same job at the same moment.** A frozen worker doesn't know it has been replaced.
   The promise is that only one of them can record a result.
 - **Order.** Jobs are claimed by priority, then `run_at`, then id, but they finish in any order, and a retry goes behind
-  newer work. This is true within a `serialization_key` too: it means "never at once", not "in sequence".
+  newer work. What a priority does promise is in section 6. This is true within a `serialization_key` too: it means
+  "never at once", not "in sequence".
 - **That a trigger absorbed by `dedupe_key` is seen.** If the job with that key is already running, it may have read the
   old data before the trigger arrived. Work that must see every change shouldn't use `dedupe_key`.
 - **An `enqueue_key` for ever.** It's remembered until the job is purged, by default 7 days after it finishes.
+- **That nothing starts once a queue is paused.** A claim that was already on its way when the pause came may still take
+  its jobs. Section 6 has the details.
 
 ## 5. Failure list
 
@@ -146,8 +149,8 @@ plan; the rest came up while writing this document.
 | T-F-7 | PostgreSQL restarts during a claim | The claim is one statement: it happened or it didn't. If the worker never hears of it, the lease expires | Connection errors |
 | T-F-8 | The completion commits but the worker loses the connection before it knows | Its follow-up write returns 0 rows, because the job is no longer `running`. It must not redo the effect | Fenced count after a connection drop |
 | T-F-9 | Clocks disagree between workers and the database | No effect. Leases are computed and compared by the database; workers only measure elapsed time | – |
-| T-F-10 | A dependency goes down and thousands of jobs fail together | Backoff with jitter spreads the retries; an operator can pause the queue | Failure rate |
-| T-F-11 | Low-priority jobs starve behind high-priority ones | They wait. Documented; use few levels, or a queue of their own | Oldest ready age |
+| T-F-10 | A dependency goes down and thousands of jobs fail together | Backoff with jitter spreads the retries; an operator can pause the queue. During the pause the backoffs run out, so after it everything that is due can start at once | Failure rate |
+| T-F-11 | Low-priority jobs starve behind high-priority ones | They wait, for ever if more urgent ones never stop coming. Documented; use few levels, or a queue of their own | Oldest ready age |
 | T-F-12 | A job that kills the JVM every time | Every attempt was counted at claim; it ends `dead` with "lease expired" | Dead counter |
 | T-F-13 | A job that throws the same error every time | Retried to `max_attempts` (about 7.7 h at the defaults, computed). A bad request should throw `PermanentFailure` and go straight to `dead` | Dead counter, `last_error` |
 | T-F-14 | Huge payload | `413 PAYLOAD_TOO_LARGE` above 64 KiB | – |
@@ -177,6 +180,7 @@ plan; the rest came up while writing this document.
 | T-F-38 | A transactional handler commits by itself, or asks for a stricter isolation level | Refused. A commit of its own would survive a rejected completion; in REPEATABLE READ the completion fails once a heartbeat has changed the job's row | The job fails with `UnsupportedOperationException` |
 | T-F-39 | A worker freezes with its handler's transaction open, and that transaction has a foreign key to its job | The reaper and the claim take `FOR NO KEY UPDATE`, which goes together with a foreign key's lock. `FOR UPDATE` would step over the job for as long as the frozen worker stays connected | Expired running jobs |
 | T-F-40 | A worker that is shutting down is killed before it has given its jobs back | As after any crash: the leases end, and the attempts count. Avoided by giving it more time than it needs | Expired leases during deploys |
+| T-F-41 | A queue is paused while a worker is claiming from it | That claim has seen the queue as it was and may still take its jobs, just after the pause has returned. Every claim that begins later takes nothing | `depth.running` in the answer to the pause, and again a moment later |
 
 ## 6. API
 
@@ -194,9 +198,9 @@ without a worker, because requests there would share the connection pool with th
 | `POST /v1/jobs/{id}/cancel` | Cancel a `queued` job | `200` | W4.3 |
 | `POST /v1/jobs/{id}/replay` | Replay a `dead` job | `200` | W4.3 |
 | `POST /v1/queues/{name}/replay-dead?limit=&spread_seconds=` | Replay many, oldest first, spread over time: 100 over 60 s unless told otherwise, 1,000 over a day at most. Says how many were `replayed` and how many `skipped` | `202` | W4.3 |
-| `GET /v1/queues`, `GET /v1/queues/{name}` | Settings and depth by status | `200` | week 5 |
-| `PUT /v1/queues/{name}` | Create a queue or change its settings | `201` or `200` | week 5 |
-| `POST /v1/queues/{name}/pause`, `/resume` | Stop and restart claiming | `200` | week 5 |
+| `GET /v1/queues`, `GET /v1/queues/{name}` | Settings and depth by status | `200` | W5.1 |
+| `PUT /v1/queues/{name}` | Create a queue or change its settings: `{max_attempts?, lease_seconds?, paused?}` | `201` or `200` | W5.1 |
+| `POST /v1/queues/{name}/pause`, `/resume` | Stop and restart claiming | `200` | W5.1 |
 | `POST`, `GET`, `PATCH`, `DELETE /v1/schedules` | Cron schedules | `201`, `200` or `204` | week 6 |
 | `POST /v1/schedules/{id}/trigger` | Fire now, at most once per second | `202` | week 6 |
 | `GET /v1/stats` | Depth, oldest ready age, workers alive | `200` | week 7 |
@@ -209,6 +213,63 @@ have up to 512 KiB, because a payload may be written with more spaces than Postg
 **Nothing is ignored.** An unknown field or parameter, a field that appears twice, a number where a string belongs: all
 are `INVALID_REQUEST`, with the name of the culprit. A client that writes `delay` instead of `delay_seconds` should hear
 about it, and not wonder why its job runs at once.
+
+**Priority.** Its promise is about who comes next, and it's smaller than it sounds:
+
+- When a slot is free, it gets the most urgent job of the queue that is ready and that nobody else is claiming at that
+  moment. With a single slot in the whole system the order is exact: priority, then `run_at`, then id. With more, a job
+  can start before a more urgent one, but only before those that the other slots have in hand and are about to start.
+  That's one each at most.
+- **It doesn't count between jobs with and without a `serialization_key`.** Those are two lines, and the workers serve
+  them in turns. A job with a key and priority -10 doesn't wait for jobs without one and priority 10, and the other way
+  round. The reason is in section 7, under "Poller".
+- It doesn't count between queues either. A worker with several serves them in turns.
+- A job that is running is never interrupted for a more urgent one.
+- A job that isn't urgent can wait for ever (T-F-11).
+
+**Queue settings.** What a `PUT` leaves out, or sends as `null`, stays as it is. A new queue gets the defaults: 20
+attempts, a lease of 30 s, not paused. By the book a `PUT` replaces everything. Here that would mean: somebody makes the
+lease longer in the middle of an outage, doesn't mention `paused`, and lets all the workers loose on a queue that a
+colleague has just stopped. Leaving out the attempts would set them back to 20 without a word. A `PUT` can still be sent
+twice with the same result, and two changes at the same moment both count, because the database fills in what is
+missing and not the caller.
+
+| What is changed | Jobs that are waiting | Jobs that are running | New ones |
+|---|---|---|---|
+| `max_attempts`, 1 to 100 | Keep the number they were enqueued with, also after a replay | The same | Those that are enqueued without a number of their own get the new one |
+| `lease_seconds`, 1 to 3,600 | Get the new lease when they are claimed | Keep the one they were claimed with. Heartbeats renew that one | Like the waiting ones |
+| `paused` | Wait | Go on to their end | Wait |
+
+A new queue's name has letters, digits, `.`, `_` and `-`, because it will be part of URLs and of the comma-separated
+list of a worker's queues. A `PUT` with a typo in the name creates a queue, and only the `201` tells. `pause` and
+`resume` don't: they answer `404 QUEUE_NOT_FOUND`. All four return the queue. `depth` counts the jobs that aren't over;
+counting the others would mean reading them all.
+
+```
+POST /v1/queues/default/pause
+
+200 OK
+{"name": "default", "max_attempts": 20, "lease_seconds": 30, "paused": true, "created_at": "2027-01-12T08:59:00Z",
+ "depth": {"queued": 1204, "running": 7, "dead": 3}}
+```
+
+**What a pause guarantees.** A claim that begins after the pause has returned takes nothing from the queue. That is all
+the database gives. A claim is one statement, and it sees the queue as it was when the statement began. If it began
+before the pause was committed, it goes on, commits after it, and its jobs start when the caller already has the answer.
+It's a matter of milliseconds, and it can be as many jobs as there were free slots. Whoever has to be sure that nothing
+is running looks at `depth.running` until it's 0, and not only once and at once. To close the gap, every claim would
+have to lock the queue's row, so that a pause could wait for it. That would be a write to one shared row for each claim,
+all day long, for something that happens a few times a year.
+
+What goes on during a pause:
+
+- Jobs that are running, with their heartbeats. If their worker dies they are taken back as always.
+- A job that fails goes back to the queue with its backoff, or is dead after its last attempt.
+- Jobs can be enqueued, cancelled and replayed. New ones wait, and a `dedupe_key` stays taken while its job does.
+- Time. Delays and backoffs run out, so when the queue is resumed, everything that is due can start at once, as fast as
+  there are slots. The spread of a bulk replay runs out too: replay after the pause and not during it.
+
+A worker that has been idle notices the end of the pause within about a second.
 
 **The same `Idempotency-Key` twice.** Same type and payload: the first job comes back with `200`, whatever state it's
 in. A different type or payload: `422 IDEMPOTENCY_KEY_REUSED`, as in LedgerCore. (The plan's error list doesn't have
@@ -247,7 +308,8 @@ Idempotency-Key: 1b4e28ba-2fa1-11d2-883f-0016d3cca427
 ```
 
 **From Java.** `JobClient.enqueue(connection, spec)` runs on the caller's own connection, so the job exists if and only
-if the caller's transaction commits. This is the main reason to keep a queue in the database.
+if the caller's transaction commits. This is the main reason to keep a queue in the database. `QueueAdmin` does what the
+endpoints for queues do; they only translate.
 
 ## 7. Concurrency plan
 
@@ -472,8 +534,10 @@ and long everywhere else, so a slow machine can't expire one by accident.
    zombie whose effect rolls back (a whole worker, cut off from the database until another one has its job), a lost
    lease that interrupts, shutdown, a handler that ignores the interrupt, an unknown type, slot discipline,
    `max_runtime`.
-5. **Concurrency tests.** 20,000 jobs and 16 workers, each job claimed once (W1.3); five keys, 300 jobs and 12 workers,
-   no overlap; 16 threads enqueuing one key; three competing schedulers under each policy.
+5. **Concurrency tests.** 20,000 jobs and 16 workers, each job claimed once (W1.3); the order in which one slot and
+   twelve workers start jobs of 21 priorities (W5.1); a claim held up in the middle while its queue is paused (W5.1);
+   five keys, 300 jobs and 12 workers, no overlap; 16 threads enqueuing one key; three competing schedulers under each
+   policy.
 6. **Chaos.** In the build (W4.1): 12 real workers, 3,000 jobs, a 1 s lease; per run of a handler about 2% vanish
    holding the claim, 2% stall past the lease, 5% fail. Once with each kind of handler, then all twelve queries. The
    transactional and the idempotent handler must be clean; the plain one must be flagged. Five things make the result
@@ -489,7 +553,8 @@ and long everywhere else, so a slow machine can't expire one by accident.
      that were enqueued.
    - *Producers and workers overlap.* A retried job goes to the end of the line. If all jobs were there from the start,
      that would be the end of the run, and a zombie would hardly ever meet the worker that took its place.
-   - *One reaper never freezes*, like the one in the API's process. A frozen worker in this test sleeps until its job has
+   - *One reaper never freezes*, like the one in the API's process. A frozen worker in this test sleeps until its job
+     has
      been taken away. Now and then all twelve were frozen at once, and nobody was left to do that: about one run in 25
      hung for two minutes. In production it's the same: if every process with a reaper is silent, nothing is taken back.
 
@@ -566,9 +631,25 @@ and long everywhere else, so a slow machine can't expire one by accident.
 ## 9. Open questions
 
 - **Delayed jobs at a higher priority slow the claim.** The claim index is ordered by priority first, so the claim walks
-  past every delayed or backed-off job of a higher priority before it reaches a ready one below. In the build sandbox,
-  100,000 delayed jobs at priority 5 ahead of ready ones at 0 meant 496 index buffers and 4.2 ms instead of 5 buffers
-  and 0.08 ms. Acceptable for now; week 5 measures it again with priorities built.
+  past every delayed or backed-off job of a higher priority before it reaches a ready one below. That is what an outage
+  looks like: a type of job with a high priority fails, and all of its jobs wait for their next attempt in front of
+  everybody else's. Measured in week 5 (build sandbox, two cores, through the driver; 100,000 ready jobs at priority 0,
+  and 100,000 delayed ones in front of them):
+
+  | | nothing in front | delayed, same priority | delayed, higher priority |
+  |---|---|---|---|
+  | `claim_batch`, 5 jobs, one client | 1.0 ms | the same | 5.6 ms |
+  | `claim_keyed`, one client | 0.5 ms | the same | 4.4 ms |
+  | Jobs per second, 12 clients, without a key | 3,100 | the same | 1,000 to 1,400 |
+  | Jobs per second, 12 clients, with a key | 2,000 | the same | 350 to 400 |
+
+  With a million in front, both claims take 40 ms: it grows with the backlog, without end. A look that finds nothing
+  costs 3 ms instead of 0.1. The claim reads 782 index pages instead of 4 (496 in week 1's probe, whose jobs had been
+  inserted in the order of their `run_at`; here they come in any order, as retries do, and that leaves the pages less
+  full).
+
+  **Decision: worth fixing.** The jobs that suffer are the ones that have nothing to do with the outage, and the
+  database is busy with walking past the others. The next step changes the claim.
 - **Slots are never purged.** A schedule that fires every second writes 86,400 rows a day. Week 7 decides whether the
   purge takes old slots as well as old jobs.
 - **How often to heartbeat.** A third of the lease allows two failures in a row. Every heartbeat is a write to an

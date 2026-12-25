@@ -3,6 +3,7 @@ package io.github.shikharsinha7.taskrelay.app.api;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.shikharsinha7.taskrelay.JobClient;
 import io.github.shikharsinha7.taskrelay.JobReader;
+import io.github.shikharsinha7.taskrelay.QueueAdmin;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
@@ -20,6 +21,11 @@ class ApiConfiguration {
     @Bean
     JobReader jobReader(HikariDataSource pool) {
         return new JobReader(pool);
+    }
+
+    @Bean
+    QueueAdmin queueAdmin(HikariDataSource pool) {
+        return new QueueAdmin(pool);
     }
 
     /** Everything under /v1. The health check needs no token. */

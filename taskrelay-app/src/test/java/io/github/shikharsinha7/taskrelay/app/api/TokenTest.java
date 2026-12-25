@@ -58,7 +58,7 @@ class TokenTest {
 
     /** So a stranger can't find out which ones there are. */
     @ParameterizedTest
-    @ValueSource(strings = {"/v1/jobs", "/v1/jobs/1", "/v1/queues/default/replay-dead", "/v1/nothing", "/v1"})
+    @ValueSource(strings = {"/v1/jobs", "/v1/jobs/1", "/v1/queues", "/v1/queues/default/pause", "/v1/queues/default/replay-dead", "/v1/nothing", "/v1"})
     void everyPathNeedsTheTokenEvenOneThatDoesNotExist(String path) throws Exception {
         ApiClient api = new ApiClient(port);
 

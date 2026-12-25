@@ -38,7 +38,7 @@ final class ApiClient {
 
         /** A field of the body. */
         JsonNode get(String field) {
-            return JSON.readTree(text).path(field);
+            return parse(text).path(field);
         }
 
         String string(String field) {
@@ -57,6 +57,14 @@ final class ApiClient {
 
     Answer post(String path, String json) throws Exception {
         return send(request(path).header("Content-Type", "application/json").POST(BodyPublishers.ofString(json)));
+    }
+
+    Answer put(String path, String json) throws Exception {
+        return send(request(path).header("Content-Type", "application/json").PUT(BodyPublishers.ofString(json)));
+    }
+
+    static JsonNode parse(String json) {
+        return JSON.readTree(json);
     }
 
     /** Enqueues with an Idempotency-Key. */

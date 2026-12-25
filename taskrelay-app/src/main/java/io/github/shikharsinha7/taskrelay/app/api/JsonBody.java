@@ -83,6 +83,15 @@ final class JsonBody {
         return value == null ? null : value.intValue();
     }
 
+    /** Neither "true" nor 1 is one of the two. */
+    Boolean trueOrFalse(String field) {
+        JsonNode value = value(field);
+        if (value != null && !value.isBoolean()) {
+            throw new ApiException(INVALID_REQUEST, field + " must be true or false");
+        }
+        return value == null ? null : value.booleanValue();
+    }
+
     /** Any JSON at all, as text. */
     String json(String field) {
         JsonNode value = value(field);

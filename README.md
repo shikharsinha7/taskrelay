@@ -5,16 +5,17 @@ ends finished or explained, with nothing lost or stuck. A job whose handler writ
 effect applied exactly once.
 
 [![ci](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml/badge.svg)](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml)
+[![nightly chaos](https://github.com/shikharsinha7/taskrelay/actions/workflows/nightly.yml/badge.svg)](https://github.com/shikharsinha7/taskrelay/actions/workflows/nightly.yml)
 
-**Status: `v0.1-core`.** The queue works. The cron scheduler, the metrics and the benchmarks are still to come. On my
-laptop, `scripts/chaos.sh` killed a busy worker container with `SIGKILL` 20 times while four of them worked through
-100,000 jobs. Afterwards no job was missing or stuck, and no effect was applied twice
-([the numbers](#kill-it-at-random)).
+**Status: after `v0.1-core`, on the way to `v1.0`.** The queue works. The cron scheduler, the metrics and the benchmarks are still to come. On
+my laptop, `scripts/chaos.sh` killed a busy worker container with `SIGKILL` 20 times while four of them worked through
+100,000 jobs. Afterwards no job was missing or stuck, and no effect was applied twice ([the
+numbers](#kill-it-at-random)).
 
 Workers claim jobs, run them, keep their leases alive, retry failures, take over the jobs of a worker that died, and
-hand unfinished jobs back when they are shut down. Jobs can be enqueued, looked at, cancelled and replayed over HTTP. On
-every push, a chaos test lets some workers die and others freeze in the middle of their jobs, and eleven broken copies
-of the SQL have to be caught by the tests.
+hand unfinished jobs back when they are shut down. Jobs can be enqueued, looked at, cancelled and replayed over HTTP,
+and queues can be set up, paused and resumed. On every push, a chaos test lets some workers die and others freeze in the
+middle of their jobs, and eleven broken copies of the SQL have to be caught by the tests.
 
 [docs/STATUS.md](docs/STATUS.md) says where the project is, and [docs/design.md](docs/design.md) is the design it
 follows. [docs/invariants.md](docs/invariants.md) lists what it guarantees, with the test behind each guarantee, and
@@ -53,14 +54,28 @@ curl -H "$AUTH" 'localhost:8080/v1/jobs?status=running'
 Its jobs stay `running` until their leases end, 30 seconds at most. Then they go back to the queue, and the other worker
 does them. `GET /v1/jobs/{id}` shows such a job with both attempts, the first one as `lease_expired`.
 
-There are three more requests. All errors are `application/problem+json` with a `code`;
-[docs/design.md](docs/design.md), section 6, lists them.
+Something the jobs depend on is down? Pause the queue. New jobs are still accepted, those that are running go on to
+their end, and nothing else starts until the queue is resumed:
+
+```
+curl -X POST -H "$AUTH" localhost:8080/v1/queues/default/pause
+curl -X POST -H "$AUTH" localhost:8080/v1/queues/default/resume
+```
+
+A claim that is on its way at that very moment may still take its jobs. What exactly a pause guarantees, and why not
+more, is in [docs/design.md](docs/design.md), section 6, together with all errors. Those are `application/problem+json`
+with a `code`. The other requests:
 
 | Request | What it does |
 |---|---|
+| `GET /v1/queues`, `GET /v1/queues/{name}` | the settings of all queues or of one, and how many jobs are queued, running and dead |
+| `PUT /v1/queues/{name}` | creates a queue or changes it: `{"max_attempts": 20, "lease_seconds": 30, "paused": false}`. What is left out stays as it is |
 | `POST /v1/jobs/{id}/cancel` | ends a job that is still waiting |
 | `POST /v1/jobs/{id}/replay` | gives a dead job another chance |
 | `POST /v1/queues/{name}/replay-dead?limit=100&spread_seconds=60` | the same for many, spread over time |
+
+A job can have a `priority` from -10 to 10. Higher ones go first, but only within their queue, and only among jobs that
+all have a `serialization_key` or all have none. Those two kinds take turns, whatever their priorities.
 
 A worker that is stopped properly loses no time. `docker stop taskrelay-worker-2` gives its jobs 20 seconds to finish,
 and puts those that don't back into the queue at once, without counting the attempt.

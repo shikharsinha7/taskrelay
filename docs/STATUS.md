@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W4.6 (chaos run on my laptop)   Last updated: 2026-12-24
+Project: TaskRelay   Step: W5.1 (queue settings, pause and resume)   Last updated: 2026-12-25
 
 ## Checkpoint gates
 
@@ -43,7 +43,9 @@ Project: TaskRelay   Step: W4.6 (chaos run on my laptop)   Last updated: 2026-12
 | W4.4 | `test(chaos): compose-based SIGKILL run with 100k jobs and poison pills` | done |
 | W4.5 | `fix(chaos): never start a dead worker container again, so the hits are counted right` (not in the plan) | done |
 | W4.6 | `docs: chaos run on my own laptop` (not in the plan), then the tag `v0.1-core` | done |
-| W5 | priorities, pause, serialization keys (cancel came with W4.3) | next |
+| W5.1 | `feat(queue): queue settings, pause and resume` | done |
+| W5.2 | `perf(claim): visit one priority after the other, and plan the claim once` (not in the plan) | next |
+| W5.3 | `test(keys): five keys, twelve workers, no overlapping executions` | |
 | W6 | cron schedules, missed runs, daylight saving | |
 | W7 | metrics and dashboard, `max_runtime`, retention | |
 | W8 | benchmarks, bloat experiment, README and docs; tag `v1.0` | |
@@ -158,12 +160,22 @@ Project: TaskRelay   Step: W4.6 (chaos run on my laptop)   Last updated: 2026-12
 | 2026-12-24 | My laptop | W4.4: `scripts/chaos.sh --jobs 5000 --kills 4` | clean. 4 kills hit 16 running jobs |
 | 2026-12-24 | My laptop | W4.4: `scripts/chaos.sh` with its defaults, seed 846473339: 100,000 jobs, 4 workers of 5 threads, 20 kills, 5 poison pills | clean. All 100,000 jobs succeeded with 100,000 effects, the five pills were dead after three attempts, 142 attempts ended with their worker, and `verify.sql` printed nothing. 243 s, or 412 jobs/s while workers died |
 | 2026-12-24 | My laptop | W4.4: how many running jobs the 20 kills of that run hit | 80, added up from the script's line for each kill. Its summary said 85, because of the mistake that W4.5 corrects |
+| 2026-12-25 | GitHub Actions | CI runs #22 and #23 (W4.5 and W4.6) | green, 5 min 11 s and 4 min 32 s |
+| 2026-12-25 | GitHub Actions | nightly-chaos #1, started by hand on `2eb5f2d` | green, 5 min 8 s. GitHub shows a run's summary only to somebody who is signed in, so its numbers aren't here |
+| 2026-12-25 | GitHub | W4.5 and W4.6 pushed; each commit compared with its snapshot. The tag `v0.1-core` | identical; the tag points to `2eb5f2d` (W4.6) |
+| 2026-12-25 | Build sandbox | Before W5.1: what the plan wants from week 5, looked up in the code | The claim by priority, `claim_keyed` with its unique index, the handling of lost races and `queues.paused` in both claims came with weeks 1 and 2, and cancel with W4.3. So the plan's three steps are replaced by those in the table above |
+| 2026-12-25 | Build sandbox | W5.1: `./mvnw verify` in a clean folder with an empty Maven cache | 551 tests green (422 in the core, 129 in the app) in 4 min 41 s, downloads included |
+| 2026-12-25 | Build sandbox | W5.1: 44 mutants of the queue's settings (the three statements, the pause and the order in the claims, `QueueAdmin`, the limits) and 23 of the endpoints | 67 of 67 caught, one of them because its worker waits for ever |
+| 2026-12-25 | Build sandbox | W5.1: twelve workers with one slot each and 600 jobs of 21 priorities, seven times | 21 to 49 of the 600 jobs started before a more urgent one, and never before more than 5 of them. 11 is what the test allows, because that is what's guaranteed |
+| 2026-12-25 | Build sandbox | W5.1: the new tests with six busy loops on the two cores, 8 times | green. In the first complete build, one was red: jobs with and without a key didn't take turns at the start. The test resumed the queue while its worker was in the middle of a look: the plain claim still saw the pause, the keyed one didn't, and then it was the keyed jobs' turn anyway. The worker was right, and the test starts it after the jobs now |
+| 2026-12-25 | Build sandbox | W5.1: both claims with 100,000 delayed jobs of a higher priority in front of 100,000 ready ones | `claim_batch` 5.6 ms instead of 1.0, `claim_keyed` 4.4 instead of 0.5. Twelve clients get through 1,000 to 1,400 jobs/s instead of 3,100 without keys, and 350 to 400 instead of 2,000 with keys. With a million in front, both claims take 40 ms. With delayed jobs of the same priority nothing changes. Worth fixing, see design.md, section 9 |
 
 ## This step
 
-Done:      The full suite and the `SIGKILL` run with 100,000 jobs are clean on my laptop, and the README has the numbers.
-Next:      The tag `v0.1-core`. Then W5.1: priorities and pause.
+Done:      Queues can be listed, created, changed, paused and resumed over HTTP and from Java. What a pause guarantees, what it
+           doesn't, and what a priority is worth with one slot and with twelve is written down and tested.
+Next:      W5.2: the claim walks past delayed jobs of a higher priority. With 100,000 of them it takes five to nine times as long.
 Blocked:   Nothing.
-Not run yet: CI for this commit; the nightly workflow.
+Not run yet: CI for this commit.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
            concurrency limits per type, LedgerCore's webhooks on TaskRelay).

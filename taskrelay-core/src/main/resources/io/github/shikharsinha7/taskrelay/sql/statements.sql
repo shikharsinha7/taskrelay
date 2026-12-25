@@ -200,6 +200,32 @@ ORDER BY dead.id LIMIT :limit;
 -- name: find_queue
 SELECT name FROM queues WHERE name = :queue;
 
+-- name: list_queues
+-- NULL means every queue. One statement, so the settings and the counts are from the same moment. Jobs that are over aren't
+-- counted: that would mean reading them all, while each of these counts is the size of a partial index.
+SELECT q.name, q.max_attempts, q.lease_seconds, q.paused, q.created_at,
+       (SELECT count(*) FROM jobs j WHERE j.queue = q.name AND j.status = 'queued' AND j.serialization_key IS NULL)
+     + (SELECT count(*) FROM jobs j WHERE j.queue = q.name AND j.status = 'queued' AND j.serialization_key IS NOT NULL) AS queued,
+       (SELECT count(*) FROM jobs j WHERE j.queue = q.name AND j.status = 'running') AS running,
+       (SELECT count(*) FROM jobs j WHERE j.queue = q.name AND j.status = 'dead') AS dead
+FROM queues q
+WHERE :queue::text IS NULL OR q.name = :queue
+ORDER BY q.name;
+
+-- name: create_queue
+-- With the defaults of the table. No row back: there is a queue with this name already.
+INSERT INTO queues (name) VALUES (:queue) ON CONFLICT DO NOTHING RETURNING name;
+
+-- name: change_queue
+-- NULL leaves a setting as it is, and it's the database that knows how it is. If the caller read the row and wrote it back,
+-- changing the lease could wake a queue that somebody else has paused in the meantime.
+-- A pause counts for every claim that begins after this has committed. It waits for nobody: claims read the queue's row
+-- without a lock, and the lock that a producer's foreign key takes on it goes together with this one.
+UPDATE queues SET max_attempts = COALESCE(:max_attempts::int, max_attempts),
+       lease_seconds = COALESCE(:lease_seconds::int, lease_seconds), paused = COALESCE(:paused::boolean, paused)
+WHERE name = :queue
+RETURNING name;
+
 -- name: find_job
 -- One row per attempt, or one row with NULLs if there is none. One statement, so the job and its attempts are from the same
 -- moment. No token: whoever knows it can end the job.

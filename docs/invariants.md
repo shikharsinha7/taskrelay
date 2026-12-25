@@ -42,8 +42,11 @@ rules, `statements/` for each SQL statement, and the Java around them next to th
   an idempotency key, such as `job-<id>`.
 - **That two workers never run the same job at the same moment.** A frozen worker doesn't know it has been replaced.
   Only one of them can record a result.
-- **Order.** Jobs are claimed by priority, then `run_at`, then id. They finish in any order, a retry goes behind newer
-  work, and a `serialization_key` means "never at once", not "in sequence".
+- **Order.** Jobs are claimed by priority, then `run_at`, then id, but jobs with and without a `serialization_key` are
+  two lines that take turns ([design.md](design.md), section 6; `PriorityTest`). They finish in any order, a retry goes
+  behind newer work, and a `serialization_key` means "never at once", not "in sequence".
 - **That a trigger absorbed by `dedupe_key` is seen.** If the job is already running, it may have read its data before
   the trigger came.
 - **An `enqueue_key` for ever.** It's remembered until its job is purged.
+- **That nothing starts once a queue is paused.** No claim that begins later takes a job, but one that was under way
+  may: `ChangedQueueTest.aClaimThatIsUnderWayDuringThePauseStillTakesItsJobAndTheNextOneTakesNothing`.

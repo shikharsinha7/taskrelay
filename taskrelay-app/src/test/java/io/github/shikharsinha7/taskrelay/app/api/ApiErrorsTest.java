@@ -106,6 +106,44 @@ class ApiErrorsTest {
         assertProblem(api.post("/v1/queues/" + queue + "/replay-dead?" + parameters), 400, ErrorCode.INVALID_REQUEST);
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "                               | the body must be a JSON object",
+            "{\"max_attempts\": 0}          | max attempts must be from 1 to 100, not 0",
+            "{\"max_attempts\": 101}        | max attempts must be from 1 to 100, not 101",
+            "{\"max_attempts\": \"5\"}      | max_attempts must be a whole number",
+            "{\"lease_seconds\": 0}         | the lease must be from 1 to 3600 seconds",
+            "{\"lease_seconds\": 3601}      | the lease must be from 1 to 3600 seconds",
+            "{\"lease_seconds\": 1.5}       | lease_seconds must be a whole number",
+            "{\"paused\": \"false\"}        | paused must be true or false",
+            "{\"paused\": 0}                | paused must be true or false",
+            "{\"pause\": true}              | unknown field \"pause\"",
+            "{\"paused\": true, \"max_attempts\": 0} | max attempts must be from 1 to 100, not 0"})
+    void settingsOfAQueueThatMakeNoSense(String body, String detail) throws Exception {
+        String before = api.get("/v1/queues/" + queue).text();
+
+        assertProblem(api.put("/v1/queues/" + queue, body == null ? "" : body), 400, ErrorCode.INVALID_REQUEST).contains(detail);
+
+        assertThat(api.get("/v1/queues/" + queue).text()).as("nothing has changed").isEqualTo(before);
+    }
+
+    @Test
+    void aNameThatANewQueueCannotHave() throws Exception {
+        for (String name : List.of("a%20b", "a,b", "-a", "%C3%9C", "x".repeat(201))) {
+            assertProblem(api.put("/v1/queues/" + name, "{}"), 400, ErrorCode.INVALID_REQUEST).contains("the name of a queue is made of");
+        }
+    }
+
+    @Test
+    void aParameterThatNoQueueEndpointKnows() throws Exception {
+        String path = "/v1/queues/" + queue;
+        for (Answer answer : List.of(api.get("/v1/queues?paused=true"), api.get(path + "?paused=true"), api.put(path + "?paused=true", "{}"),
+                api.post(path + "/pause?seconds=60"), api.post(path + "/resume?spread_seconds=60"))) {
+            assertProblem(answer, 400, ErrorCode.INVALID_REQUEST).contains("unknown parameter");
+        }
+        assertThat(api.get(path).get("paused").asBoolean()).as("nothing has changed").isFalse();
+    }
+
     @Test
     void aKeyThatIsTooLong() throws Exception {
         assertProblem(api.post("/v1/jobs", "{\"type\": \"effect\"}", "x".repeat(201)), 400, ErrorCode.INVALID_REQUEST)
@@ -136,6 +174,10 @@ class ApiErrorsTest {
         assertProblem(api.post("/v1/jobs", "{\"type\": \"effect\", \"queue\": \"emial\"}"), 404, ErrorCode.QUEUE_NOT_FOUND)
                 .contains("no queue called emial");
         assertProblem(api.post("/v1/queues/emial/replay-dead"), 404, ErrorCode.QUEUE_NOT_FOUND);
+        assertProblem(api.get("/v1/queues/emial"), 404, ErrorCode.QUEUE_NOT_FOUND);
+        assertProblem(api.post("/v1/queues/emial/pause"), 404, ErrorCode.QUEUE_NOT_FOUND).contains("no queue called emial");
+        assertProblem(api.post("/v1/queues/emial/resume"), 404, ErrorCode.QUEUE_NOT_FOUND);
+        assertThat(jdbc.sql("SELECT count(*) FROM queues WHERE name = 'emial'").query(Long.class).single()).isZero();
     }
 
     @Test
