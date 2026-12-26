@@ -41,7 +41,7 @@ class TaskRelayApplicationTest {
     void flywayAppliesTheMigrationsOfBothModulesInOrder() {
         assertThat(flyway.info().applied())
                 .extracting(migration -> migration.getVersion().getVersion())
-                .containsExactly("1", "2", "3", "4");
+                .containsExactly("1", "2", "3", "4", "5");
         assertThat(jdbc.sql("SELECT count(*) FROM jobs").query(Long.class).single()).isZero();
         assertThat(jdbc.sql("SELECT name FROM queues").query(String.class).list()).containsExactly("default");
     }

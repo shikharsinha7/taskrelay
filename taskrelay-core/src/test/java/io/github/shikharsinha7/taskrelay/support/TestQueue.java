@@ -11,6 +11,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -18,6 +19,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import org.postgresql.PGConnection;
 
 /**
@@ -170,6 +172,31 @@ public final class TestQueue implements AutoCloseable {
             fenced("complete_attempt", claim).set("outcome", "failed").set("error", error).update();
         }
         return status;
+    }
+
+    /**
+     * A schedule that enqueues jobs of type "report" into this queue, in the words of {@link TestCron}. Written with SQL, so it can also be one
+     * that nobody could create in any other way.
+     *
+     * @param nextRunAt an SQL expression, such as {@code now() - interval '5 seconds'}
+     * @param changes   other columns than their defaults
+     */
+    public long schedule(String cronExpr, String nextRunAt, Map<String, Object> changes) throws SQLException {
+        Map<String, Object> values = new LinkedHashMap<>(Map.of("name", UUID.randomUUID().toString(), "cron_expr", cronExpr, "queue", name,
+                "job_type", "report"));
+        values.putAll(changes);
+        String parameters = values.keySet().stream().map(column -> column.equals("payload") ? "?::jsonb" : "?").collect(Collectors.joining(", "));
+        return row("INSERT INTO schedules (" + String.join(", ", values.keySet()) + ", next_run_at) VALUES (" + parameters + ", " + nextRunAt
+                + ") RETURNING id", values.values().toArray()).number("id");
+    }
+
+    public long schedule(String cronExpr, String nextRunAt) throws SQLException {
+        return schedule(cronExpr, nextRunAt, Map.of());
+    }
+
+    /** What has been written down about a schedule's due times, oldest first. */
+    public List<Row> slots(long schedule) throws SQLException {
+        return rows("SELECT * FROM schedule_runs WHERE schedule_id = ? ORDER BY scheduled_for", schedule);
     }
 
     // ---- looking around and setting up

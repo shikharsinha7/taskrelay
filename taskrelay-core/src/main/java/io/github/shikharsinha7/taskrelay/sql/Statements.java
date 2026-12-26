@@ -7,6 +7,7 @@ import io.github.shikharsinha7.taskrelay.JobReader.Filter;
 import io.github.shikharsinha7.taskrelay.JobReader.JobWithAttempts;
 import io.github.shikharsinha7.taskrelay.JobSpec;
 import io.github.shikharsinha7.taskrelay.QueueSettings;
+import io.github.shikharsinha7.taskrelay.schedule.MissedRunPolicy;
 import io.github.shikharsinha7.taskrelay.worker.ClaimedJob;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -14,6 +15,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -218,6 +220,47 @@ public final class Statements {
         return query("change_queue", connection).set("queue", queue).set("max_attempts", settings.maxAttempts())
                 .set("lease_seconds", settings.lease() == null ? null : settings.lease().toSeconds())
                 .set("paused", settings.paused()).first(row -> true).isPresent();
+    }
+
+    /**
+     * The enabled schedule that has been due for the longest time, except for these and for those that somebody else has locked. Its row
+     * stays locked until the transaction ends.
+     */
+    public Optional<DueSchedule> scheduleDue(Connection connection, Collection<Long> stepOver) throws SQLException {
+        return query("schedule_due", connection).set("step_over", stepOver.toArray(Long[]::new)).first(row -> new DueSchedule(
+                row.getLong("id"), row.getString("name"), row.getString("cron_expr"), row.getString("timezone"), row.getString("queue"),
+                row.getString("job_type"), row.getString("payload"), MissedRunPolicy.valueOf(row.getString("missed_run_policy")),
+                row.getInt("catch_up_limit"), row.getInt("grace_seconds"), instant(row, "next_run_at"), instant(row, "db_now")));
+    }
+
+    /** @param now the database's time. The JVM's doesn't count */
+    public record DueSchedule(long id, String name, String cronExpr, String timezone, String queue, String jobType, String payload,
+            MissedRunPolicy policy, int catchUpLimit, int graceSeconds, Instant nextRunAt, Instant now) {
+    }
+
+    /** Writes down that a due time runs. False if that has been done before: then it has its job, and must not get another one. */
+    public boolean recordRun(Connection connection, long scheduleId, Instant dueTime) throws SQLException {
+        return record(connection, scheduleId, dueTime, "ENQUEUED", null, null);
+    }
+
+    /** Writes down that these due times, and all between them, don't run. {@code count} may be null: too many to count. */
+    public boolean recordSkipped(Connection connection, long scheduleId, Instant first, Instant last, Long count) throws SQLException {
+        return record(connection, scheduleId, first, "SKIPPED_MISSED", last, count);
+    }
+
+    private boolean record(Connection connection, long scheduleId, Instant dueTime, String outcome, Instant skippedTo, Long count)
+            throws SQLException {
+        return query("schedule_run_record", connection).set("schedule_id", scheduleId).set("scheduled_for", dueTime)
+                .set("outcome", outcome).set("skipped_to", skippedTo).set("skipped_count", count).first(row -> true).isPresent();
+    }
+
+    /** Says which job a due time has. Belongs in the transaction that has recorded the one and enqueued the other. */
+    public void linkRun(Connection connection, long scheduleId, Instant dueTime, long jobId) throws SQLException {
+        query("schedule_run_link", connection).set("schedule_id", scheduleId).set("scheduled_for", dueTime).set("job_id", jobId).update();
+    }
+
+    public void advanceSchedule(Connection connection, long scheduleId, Instant nextRunAt) throws SQLException {
+        query("schedule_advance", connection).set("id", scheduleId).set("next_run_at", nextRunAt).update();
     }
 
     /** The job and its attempts, first to last, from the same moment. Empty if there is no such job. */

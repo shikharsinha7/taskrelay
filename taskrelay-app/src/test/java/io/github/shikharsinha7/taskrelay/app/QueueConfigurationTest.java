@@ -18,6 +18,8 @@ import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -67,6 +69,22 @@ class QueueConfigurationTest {
             await().untilAsserted(() -> assertThat(status(lost)).isEqualTo("queued"));
 
             assertThat(status(waiting)).isEqualTo("queued");
+        }
+    }
+
+    /** There is no leader, so it doesn't matter which of them are still alive. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void everyProcessTurnsDueTimesIntoJobs(boolean worker) {
+        try (ConfigurableApplicationContext app = start("--taskrelay.worker.enabled=" + worker)) {
+            jdbc.sql("""
+                    INSERT INTO schedules (name, cron_expr, timezone, queue, job_type, next_run_at)
+                    VALUES ('often', '* * * * * *', 'Asia/Kolkata', 'default', 'effect', now())""").update();
+
+            await().untilAsserted(() -> assertThat(jdbc.sql("""
+                    SELECT count(*) FROM schedule_runs r JOIN jobs j ON j.id = r.job_id
+                    WHERE r.outcome = 'ENQUEUED' AND j.type = 'effect' AND j.status = ?""").param(worker ? "succeeded" : "queued")
+                    .query(Long.class).single()).isGreaterThanOrEqualTo(2));
         }
     }
 

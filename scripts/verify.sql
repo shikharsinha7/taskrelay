@@ -4,7 +4,8 @@
 --   docker compose exec -T postgres psql -U relay_owner -d taskrelay -At < scripts/verify.sql
 --
 -- psql ends with exit code 0 whether there are rows or not, so a script has to look at the output. An error ends it with
--- code 3. :grace_seconds is how long after its end a lease may still be there before the reaper counts as asleep.
+-- code 3. :grace_seconds is how long after its end a lease may still be there before the reaper counts as asleep, and how long a
+-- schedule may be overdue before the schedulers do.
 --
 -- Most checks hold at any moment. The ones marked "at rest" make sense only when nobody enqueues any more and the workers
 -- have had time to finish. The tests run this file too, and InvariantChecksTest shows for each check that it can fail.
@@ -93,3 +94,9 @@ GROUP BY queue, serialization_key HAVING count(*) > 1;
 -- T-INV-11: a slot that says ENQUEUED has its job. Purging old jobs removes the link, so only the last day counts.
 SELECT 'v_schedule_runs_linked' AS violated, schedule_id, scheduled_for
 FROM schedule_runs WHERE outcome = 'ENQUEUED' AND job_id IS NULL AND created_at > now() - interval '1 day';
+
+-- name: v_overdue_schedules
+-- T-INV-13: a schedule that is due is dealt with soon. If this returns rows, no scheduler is running, or it can't keep up, or something is
+-- wrong with the schedule, such as a cron expression that somebody has mistyped in SQL. Then the schedulers' log says what.
+SELECT 'v_overdue_schedules' AS violated, id, name, cron_expr, timezone, next_run_at
+FROM schedules WHERE enabled AND next_run_at < now() - make_interval(secs => :grace_seconds);

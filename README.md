@@ -7,10 +7,10 @@ effect applied exactly once.
 [![ci](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml/badge.svg)](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml)
 [![nightly chaos](https://github.com/shikharsinha7/taskrelay/actions/workflows/nightly.yml/badge.svg)](https://github.com/shikharsinha7/taskrelay/actions/workflows/nightly.yml)
 
-**Status: after `v0.1-core`, on the way to `v1.0`.** The queue works. The cron scheduler, the metrics and the benchmarks
-are still to come. On my laptop, `scripts/chaos.sh` killed a busy worker container with `SIGKILL` 20 times while four of
-them worked through 100,000 jobs. Afterwards no job was missing or stuck, and no effect was applied twice ([the
-numbers](#kill-it-at-random)).
+**Status: after `v0.1-core`, on the way to `v1.0`.** The queue works, and so does the cron scheduler, but there is no
+way yet to create its schedules over HTTP. The metrics and the benchmarks are still to come. On my laptop,
+`scripts/chaos.sh` killed a busy worker container with `SIGKILL` 20 times while four of them worked through 100,000
+jobs. Afterwards no job was missing or stuck, and no effect was applied twice ([the numbers](#kill-it-at-random)).
 
 Workers claim jobs, run them, keep their leases alive, retry failures, take over the jobs of a worker that died, and
 hand unfinished jobs back when they are shut down. Jobs can be enqueued, looked at, cancelled and replayed over HTTP,
@@ -85,7 +85,7 @@ its work in the job's transaction, nothing of the late one counts. For other wor
 A worker that is stopped properly loses no time. `docker stop taskrelay-worker-2` gives its jobs 20 seconds to finish,
 and puts those that don't back into the queue at once, without counting the attempt.
 
-Is everything as it should be? [scripts/verify.sql](scripts/verify.sql) asks twelve questions, one for each thing that
+Is everything as it should be? [scripts/verify.sql](scripts/verify.sql) asks thirteen questions, one for each thing that
 must never happen, such as an effect that was applied twice or a job that got stuck. Once the jobs are done, this prints
 nothing:
 
@@ -97,7 +97,7 @@ docker compose exec -T postgres psql -U relay_owner -d taskrelay -At < scripts/v
 
 `scripts/chaos.sh` starts four workers of its own and gives them 100,000 jobs. At 20 random moments it kills one of
 them with `SIGKILL`, always one that is busy. Five more jobs are poison pills, which end the JVM that runs them. When
-all is over, it counts the jobs, runs the twelve queries, and ends with exit code 1 if anything is wrong:
+all is over, it counts the jobs, runs the thirteen queries, and ends with exit code 1 if anything is wrong:
 
 ```
 ./scripts/chaos.sh
@@ -116,7 +116,7 @@ On my laptop, on 24 Dec 2026 at commit `4af0147` (i7-1260P, WSL2, Docker Desktop
 | Jobs | all 100,000 succeeded, the 5 poison pills are dead after three attempts each, none is missing |
 | Attempts | 142 ended with their worker, because of a kill or a pill |
 | Effects | 100,000, one for each job |
-| The twelve queries | no violation |
+| The queries (twelve at that commit) | no violation |
 | Time | 243 s |
 
 The effects are exactly one each because this handler's work and its completion commit together. A handler that writes

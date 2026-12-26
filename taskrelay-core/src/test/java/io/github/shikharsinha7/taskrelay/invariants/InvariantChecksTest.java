@@ -72,10 +72,12 @@ class InvariantChecksTest {
         succeeds(claim("scheduled", Map.of()));
         damage("INSERT INTO schedules (name, cron_expr, queue, job_type, next_run_at)"
                 + " SELECT 'nightly', '0 0 2 * * *', name, 'scheduled', now() FROM queues");
-        damage("INSERT INTO schedule_runs (schedule_id, scheduled_for, outcome, job_id, created_at) SELECT id, slot, outcome, job, at"
-                + " FROM schedules, (VALUES (now(), 'ENQUEUED', {scheduled}, now()),"
-                + " (now() - interval '1 hour', 'SKIPPED_MISSED', NULL, now()),"
-                + " (now() - interval '2 days', 'ENQUEUED', NULL, now() - interval '2 days')) runs (slot, outcome, job, at)");
+        damage("INSERT INTO schedule_runs (schedule_id, scheduled_for, outcome, job_id, created_at, skipped_to)"
+                + " SELECT id, slot, outcome, job, at, skipped_to FROM schedules, (VALUES (now(), 'ENQUEUED', {scheduled}, now(), NULL),"
+                + " (now() - interval '1 hour', 'SKIPPED_MISSED', NULL, now(), now()),"
+                + " (now() - interval '2 days', 'ENQUEUED', NULL, now() - interval '2 days', NULL)) runs (slot, outcome, job, at, skipped_to)");
+        damage("INSERT INTO schedules (name, cron_expr, queue, job_type, next_run_at, enabled)"
+                + " SELECT 'switched off', '0 0 2 * * *', name, 'scheduled', now() - interval '1 year', FALSE FROM queues");
     }
 
     /** And some haven't. One lease ended a moment ago, which is what a reaper is there for. Another queue has the same keys. */
@@ -197,7 +199,10 @@ class InvariantChecksTest {
                     "UPDATE jobs SET serialization_key = 'live' WHERE id = {late}"),
 
             atRest("v_schedule_runs_linked", "a slot without its job",
-                    "UPDATE schedule_runs SET job_id = NULL WHERE job_id = {scheduled}"));
+                    "UPDATE schedule_runs SET job_id = NULL WHERE job_id = {scheduled}"),
+
+            atRest("v_overdue_schedules", "a schedule that was due 31 seconds ago, and no scheduler came",
+                    "UPDATE schedules SET next_run_at = now() - interval '31 seconds' WHERE enabled"));
 
     @ParameterizedTest(name = "{0}")
     @FieldSource("DAMAGES")

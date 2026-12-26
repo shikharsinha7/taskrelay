@@ -29,8 +29,8 @@ import org.slf4j.LoggerFactory;
  * <p>and calls {@link #close()} before it ends, from a shutdown hook for example.
  *
  * <p>The data source should be a pool with at least {@code slots + 4} connections: one for each slot, the poller, the
- * heartbeater, the reaper and, later, the cron scheduler. With fewer, handlers can hold all of them while a heartbeat waits,
- * and healthy jobs lose their leases.
+ * heartbeater, the reaper, and the {@link io.github.shikharsinha7.taskrelay.schedule.Scheduler} that a program with cron schedules
+ * starts beside its worker. With fewer, handlers can hold all of them while a heartbeat waits, and healthy jobs lose their leases.
  */
 public final class Worker implements AutoCloseable {
 

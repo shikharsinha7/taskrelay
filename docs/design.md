@@ -38,7 +38,7 @@ job, and deliberately broken copies of the SQL that the tests have to catch.
 | Attempt | `job_attempts` | One row per claim: who, which token, when, how it ended | Numbered 1, 2, 3, … per job. Tells "the worker died" from "the worker was slow and came back" |
 | Worker | `workers` | Process id, queues, last sign of life | For dashboards only. Leases decide ownership, not this table |
 | Schedule | `schedules` | Cron expression, time zone, what to enqueue, missed-run policy, `next_run_at` | |
-| Slot | `schedule_runs` | One row per schedule and due time, with the job it created | Primary key `(schedule_id, scheduled_for)`: a due time fires at most once |
+| Slot | `schedule_runs` | One row per schedule and due time, with the job it created. Due times that were skipped after an outage are one row together | Primary key `(schedule_id, scheduled_for)`: a due time fires at most once |
 
 **One row, one status.** A job is `queued`, `running`, `succeeded`, `dead` or `cancelled`. A trigger allows only the
 moves in this picture, whatever the application does:
@@ -90,6 +90,9 @@ A worker never sleeps through a backoff.
 - `V4__effects_of_every_demo_handler.sql` in the app (W3.4): the view `effects` shows the work of all three kinds of
   demo handler. V2's view showed only the transactional one's, and `v_effect_exactly_once` would have reported every
   healthy job of the other two.
+- `V5__skipped_due_times.sql` in the core (W6.2): `schedule_runs.skipped_to` and `skipped_count`. An outage of a week
+  can mean 604,800 due times that are skipped, and with these two columns they are one row. The numbers are in section
+  7.
 - A migration that has been committed is never edited. Changes go into a new file.
 
 **Two modules.** `taskrelay-core` is the queue: plain JDBC and SLF4J, no Spring, so any Java program can embed it. The
@@ -99,9 +102,9 @@ configuration, metrics and the demo handlers. One image plays both roles, API or
 ## 4. Invariants
 
 Each one is enforced by the database where possible and checked by a test. `docs/invariants.md` (P5) names the test for
-every row. The twelve queries in `scripts/verify.sql` return rows only when something is wrong. They can be run against
-any database at any time, and after every chaos run they are. Each has been seen failing: a check that never finds
-anything looks just like a healthy database.
+every row. The thirteen queries in `scripts/verify.sql` return rows only when something is wrong. They can be run
+against any database at any time, and after every chaos run they are. Each has been seen failing: a check that never
+finds anything looks just like a healthy database.
 
 | ID | Invariant | Enforced by | Tested by |
 |---|---|---|---|
@@ -115,8 +118,9 @@ anything looks just like a healthy database.
 | T-INV-8 | With a transactional handler, every `succeeded` job has exactly one effect and no other job has any. | The effect and the fenced `complete` commit together | `v_effect_exactly_once`, `v_effect_without_success` after chaos. The plain handler must fail the first one, which shows the check works |
 | T-INV-9 | After failed attempt `a`, the job waits between 2^(a-1) and 2^a seconds, never more than 4,096. A replay starts this count again. | `retry_delay()` in SQL | 2,000 draws at several values of `a` |
 | T-INV-10 | A dead job says why and when. A replay keeps the history and grants as many attempts as the job was enqueued with. | CHECKs; the `replay_dead` statement | `v_dead_have_reason`; replay tests |
-| T-INV-11 | A schedule's due time fires at most once, and a slot marked `ENQUEUED` has its job. | Primary key of `schedule_runs`; one transaction per tick | Three competing schedulers; `v_schedule_runs_linked` |
+| T-INV-11 | A schedule's due time fires at most once, and a slot marked `ENQUEUED` has its job. | Primary key of `schedule_runs`; one transaction per schedule and tick | Three competing schedulers; `v_schedule_runs_linked` |
 | T-INV-12 | Giving a job back (shutdown, unknown type) doesn't use up an attempt. Without a delay the job keeps its place in the queue; with one it isn't claimed early. | The `release_lease` statement | Statement tests; shutdown tests |
+| T-INV-13 | As long as a scheduler is running, an enabled schedule is dealt with within seconds of its due time. | The scheduler in every process. Like T-INV-5 a promise about time, so no constraint can hold it | Scheduler tests; `v_overdue_schedules` |
 
 **What it does not promise**
 
@@ -162,9 +166,9 @@ plan; the rest came up while writing this document.
 | T-F-17 | Connection pool too small: heartbeats wait and healthy jobs are reaped | Pool size = handler threads + 4 | Pool pending threads; expired leases without crashes |
 | T-F-18 | PgBouncer in transaction mode | Works by design: no session locks, no `LISTEN`. Not tested | – |
 | T-F-19 | A cron time that daylight saving skips or repeats | A documented rule, from observed behaviour (week 6) | – |
-| T-F-20 | Two schedulers reach the same slot | Row locks and the slot's primary key: one fires | `taskrelay_schedule_runs_total` |
+| T-F-20 | Two schedulers reach the same due time | Row locks and the slot's primary key: one fires | `taskrelay_schedule_runs_total` |
 | T-F-21 | Replaying thousands of dead jobs floods what killed them | Bulk replay spreads `run_at` over `spread_seconds` | Claim rate |
-| T-F-22 | No scheduler ran for hours | The schedule's missed-run policy decides: catch up, only the latest, or only what's still fresh | `SKIPPED_MISSED` slots |
+| T-F-22 | No scheduler ran for hours, or for a week | The schedule's missed-run policy decides, once for the whole outage: catch up, only the latest, or only what's still fresh. The work doesn't grow with the outage | `SKIPPED_MISSED` slots |
 | T-F-23 | A producer retries and enqueues twice | The existing job comes back, marked `deduplicated` | – |
 | T-F-24 | No node is running, so nothing reaps | Expired leases wait. The first node back catches up, 500 per pass | `taskrelay_expired_running_jobs` |
 | T-F-25 | A handler ignores the interrupt at shutdown | Its job is not released, because its effect may still happen. The lease expires | Expired leases during deploys |
@@ -186,6 +190,8 @@ plan; the rest came up while writing this document.
 | T-F-41 | A queue is paused while a worker is claiming from it | That claim has seen the queue as it was and may still take its jobs, just after the pause has returned. Every claim that begins later takes nothing | `depth.running` in the answer to the pause, and again a moment later |
 | T-F-42 | A type of job with a high priority is down, and all its jobs wait for their next attempt in front of the others | The claim visits one priority after the other and reads only ready jobs, so the backlog doesn't slow it down (section 7) | Claim latency |
 | T-F-43 | A worker freezes with a keyed job past its lease, and wakes up while the next job of the key is at work | Two handlers of one key, although only one job is `running`. In a transactional handler the late one's work is rolled back, and the next one waits at the rows it has locked. Other work can mix (section 6) | `taskrelay_fenced_total` |
+| T-F-44 | One schedule can't be dealt with: a cron expression or a time zone that somebody has mistyped in SQL | Its transaction fails, and no other. It stays due, is stepped over, and is tried again every second until it's repaired | The log, once; `v_overdue_schedules` |
+| T-F-45 | The last run is still going when the next one is due, or the queue is paused for a day | The next job is enqueued all the same. Jobs can overlap, and after a pause all of them start (section 7) | Queue depth |
 
 ## 6. API
 
@@ -460,6 +466,9 @@ connection from beginning to end. For a plain one it holds none while the handle
   describes the code, not the job.
 - **Reaper:** one thread, every 5 s, up to 500 jobs per pass, and at once again after a full pass. A worker brings its
   own. A process without a worker, such as the API, runs one too. It works on all queues, not only on its worker's.
+- **Scheduler:** one thread, once a second, on all schedules. The app starts one in every process, with a worker or
+  without. A program that embeds the queue and wants cron starts one beside its worker: `Scheduler.start(dataSource,
+  cronParser)`. More under "Cron schedules" below.
 - **Connections:** handler threads + 4 (poller, heartbeater, reaper, scheduler). The runner never holds two at once. The
   app refuses to start a worker whose pool is smaller.
 - **Roles:** `taskrelay.worker.enabled` decides whether a process of the app runs jobs. In Compose the API doesn't, and
@@ -573,16 +582,92 @@ time: twelve workers that shared 300 jobs of five keys lost 38 to 72 such races 
 claims at the same moment always wanted the same key, and 3 to 13 where they usually didn't. A lost race costs one short
 statement.
 
-**A cron tick**, in one transaction: lock the due schedules (`SKIP LOCKED`); work out which due times have passed; apply
-the policy; for each one, insert the slot and, if that inserted a row, enqueue the job and link it; move `next_run_at`
-past the last one. A scheduler that dies halfway leaves nothing behind. Cron arithmetic is Spring's `CronExpression`.
-The core has no Spring, so it sees only a small interface, which the app implements.
+**Cron schedules.** Every process runs a `Scheduler`, whatever its role: a loop that looks once a second. Each step
+takes one schedule, the one that has been due for the longest time, in one transaction:
 
-| Policy | Due times missed while nothing was running |
-|---|---|
-| `CATCH_UP` | The newest `catch_up_limit` run; older ones are recorded as `SKIPPED_MISSED` |
-| `SKIP_TO_LATEST` (default) | Only the newest runs |
-| `IGNORE` | Only those younger than `grace_seconds` run |
+```
+schedule_due         lock its row, FOR UPDATE SKIP LOCKED. The database's now() is the only clock
+                     which due times have passed since next_run_at? The policy says which of them run
+schedule_run_record  one row for the due times that are skipped, however many; one for each that runs
+enqueue, _link       if that row was new: the job, and its id in the row
+schedule_advance     next_run_at = the next due time
+```
+
+Then the next step at once, and after the last one a second's rest. A scheduler that dies halfway leaves nothing behind,
+and the next one that looks does the whole step. Cron arithmetic is Spring's `CronExpression`. The core has no Spring,
+so it sees only two small interfaces, `CronParser` and `CronTimes`, which the app implements in `SpringCron`.
+
+*Why there is no leader.* Two schedulers can't have the same schedule at the same time, because of the row lock. If they
+could, the primary key of `schedule_runs` would let only one of them write down a due time, and only that one enqueues
+the job. Both are there for free. A leader would have to be elected, and somebody would have to notice when it falls
+silent.
+
+*One schedule per transaction.* The plan had up to 50 in one. Then a single row that can't be dealt with, say one whose
+cron expression begins with second 61, written with SQL, rolls back the other 49, a second later again, and so on for
+ever. Now it fails alone, is stepped over until all others had their turn, and is tried again a second later. It stays
+enabled, and stays overdue.
+The scheduler doesn't switch it off: during a deploy an old process may not understand what a new one has written, and
+one process shouldn't decide for all. It's easy to find: the log says once what's wrong with it, and
+`v_overdue_schedules` in `scripts/verify.sql` lists it. In the build sandbox a schedule takes about 2 ms, so one process
+can start some 400 a second. With 10,000 daily ones at midnight, the last job comes some 20 seconds late.
+
+*What "missed" means.* Schedulers look once a second, so every due time is found a little late, and that isn't an
+outage. The plan called a due time missed if it was older than `grace_seconds`, one by one, and design.md had yet
+another rule. Now there is one question: **is the schedule more than `grace_seconds` behind?** That is the age of its
+oldest due time that hasn't been dealt with.
+
+- *No:* everything that's due runs, whatever the policy. With the default of 60 s, a schedule that fires every second
+  doesn't lose a due time because of a late look, a slow database or a deploy.
+- *Yes:* it was an outage, and the policy decides about all that has become due until now:
+
+| Policy | What runs after an outage | For |
+|---|---|---|
+| `SKIP_TO_LATEST` (default) | Only the newest due time, however old it is | Work that is about the present: a clean-up, a digest |
+| `CATCH_UP` | The newest `catch_up_limit` due times, a job each, oldest first | Work that belongs to its hour: hourly sums |
+| `IGNORE` | Only what is at most `grace_seconds` old, and that may be nothing | Work that is worse late than never: "the shop opens in five minutes" |
+
+As an example, every second, with a `grace_seconds` of 60 and a `catch_up_limit` of 10. A scheduler looks half a second
+after a due time, and the oldest one that nobody has dealt with was so long before that:
+
+| | `SKIP_TO_LATEST` | `CATCH_UP` | `IGNORE` |
+|---|---|---|---|
+| 1 s | 2 run | 2 run | 2 run |
+| 59 s | 60 run | 60 run | 60 run |
+| 2 minutes | 1 runs, 120 skipped | 10 run, 111 skipped | 60 run, 61 skipped |
+| A week | 1 runs, 604,800 skipped | 10 run, 604,791 skipped | 60 run, 604,741 skipped |
+
+So for a schedule that fires often, the grace is also how many jobs can come at once. If that's too many, make it
+smaller. Less than 5 s counts as 5 s, because a scheduler can't be more punctual than its own beat. Without that,
+`IGNORE` with a grace of 0, which the table allows, would never run anything.
+
+*The policy holds for the whole outage.* The plan looked at 10,000 due times per tick at most and applied the policy to
+each such piece. After a week, a schedule that fires every second would have got 61 jobs from `SKIP_TO_LATEST`. Now the
+newest due times are looked for from the end: the last minute, the last two, the last four, until there are enough. That
+takes the same few steps after an hour and after a thousand years. No step enqueues more than 100 jobs, so that no
+transaction gets long. If there are more, the rest is still due, and the next step goes on with it.
+
+*What is skipped is one row,* from `scheduled_for` to `skipped_to`, with the number of due times in it (V5). A week of a
+schedule that fires every second, measured in the build sandbox:
+
+| How the 604,800 skipped due times are written down | Time | Space |
+|---|---|---|
+| One `INSERT` each, as in the plan | about 105 s, in one transaction (computed from 20,000) | 58 MB |
+| All in one `INSERT` | 4.3 s, with a limit of 5 s per statement | 58 MB |
+| One row for the gap | the whole step takes 0.2 s, nearly all of it for counting | 1 row |
+
+Counting stops at a million, which is 11 days. Beyond that `skipped_count` is NULL, "too many to count".
+
+*What a schedule doesn't look at.* It enqueues, and that's all.
+
+- *If the last run is still going,* the next job is enqueued all the same, and with a free slot it runs beside the first
+  one. If that must not be, let the scheduled job be a small one that enqueues the real one with a `dedupe_key` or a
+  `serialization_key`.
+- *If the queue is paused,* the due times go on becoming jobs. Nothing is missed, so no policy applies, and when the
+  queue is resumed they all start: 24 after a day of an hourly schedule, 86,400 after a day of one that fires every
+  second. For a long pause, switch the schedule off as well.
+
+*If `next_run_at` is moved back by hand,* what has run doesn't run again, because the rows are still there. If it's set
+to a time that isn't a due time of the expression, the next one that is counts.
 
 **Deleting a schedule** deletes its slots in the same transaction (a foreign key refuses it otherwise). The jobs it
 created stay.
@@ -602,8 +687,9 @@ class gets a database of its own, because the invariant queries look at whole ta
 queue. No test sleeps through a real backoff: it sets `run_at = now()`. Leases are 1 s where a test needs one to expire
 and long everywhere else, so a slow machine can't expire one by accident.
 
-1. **Unit tests, no Docker.** The SQL file reader and its named parameters; missed-run policies as a table; cron times
-   including both daylight-saving days; the self-fencing deadline with a fake clock; slot accounting; payload limits.
+1. **Unit tests, no Docker.** The SQL file reader and its named parameters; missed-run policies as a table, up to an
+   outage of a thousand years; cron times including both daylight-saving days; the self-fencing deadline with a fake
+   clock; slot accounting; payload limits.
 2. **Schema tests (P4).** Every status move, allowed and refused; each CHECK; each unique index; the cascade and the
    `SET NULL` on purge; the windows of `retry_delay`.
 3. **Statement tests (P4).** At least one per named statement, and a check that no statement goes unexecuted. They
@@ -622,7 +708,7 @@ and long everywhere else, so a slow machine can't expire one by accident.
    freezes with a keyed job and wakes up while the next one is at work (W5.3); 16 threads enqueuing one key; three
    competing schedulers under each policy.
 6. **Chaos.** In the build (W4.1): 12 real workers, 3,000 jobs, a 1 s lease; per run of a handler about 2% vanish
-   holding the claim, 2% stall past the lease, 5% fail. Once with each kind of handler, then all twelve queries. The
+   holding the claim, 2% stall past the lease, 5% fail. Once with each kind of handler, then all the queries. The
    transactional and the idempotent handler must be clean; the plain one must be flagged. Five things make the result
    mean something:
 
@@ -668,7 +754,7 @@ and long everywhere else, so a slow machine can't expire one by accident.
      had lost to a poison pill were counted as hits of the kill.
    - *It counts as well as asks.* Every job has to be there, all pills have to be dead after three attempts, and
      nothing else may be. Then `verify.sql`: a row is a failure, and so is an error. Both halves are needed. Against a
-     reaper that gives up on a job after its first lost worker, all twelve queries were content, since a dead job with
+     reaper that gives up on a job after its first lost worker, all queries were content, since a dead job with
      a reason is a valid end; only the count was wrong.
    - *It has a database of its own*, in a Compose project of its own. The sketch put its jobs into whatever database
      `docker compose up` was using. After a run that wasn't clean the database is kept, and the next run doesn't start
@@ -689,7 +775,8 @@ and long everywhere else, so a slow machine can't expire one by accident.
    with the name of its check, so the bare output says what is wrong. A database error ends psql with an error code,
    because otherwise "couldn't look" would read like "found nothing". `v_attempts_consistent` looks at every attempt
    number and not only at the highest: the plan's version accepted attempts numbered 0 and 2. And there is a twelfth
-   query, `v_enqueue_key_unique`, for the half of T-INV-6 that had none. The tests run the same file as psql. Each test
+   query, `v_enqueue_key_unique`, for the half of T-INV-6 that had none. A thirteenth, `v_overdue_schedules`, came with
+   the scheduler (W6.2). The tests run the same file as psql. Each test
    damages a database of its own and expects one query to notice and the others not to.
 8. **Mutants**, in `src/test` only (W4.2). Eleven broken copies of statements.sql, each with one mistake. `MutantsTest`
    runs the real tests against each copy, unchanged, and checks this table cell by cell: which layer notices, by which

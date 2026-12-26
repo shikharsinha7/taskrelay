@@ -5,8 +5,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.shikharsinha7.taskrelay.support.TestDatabase;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -36,9 +38,29 @@ class MigrationTest {
     void everyMigrationIsAppliedAndNothingIsPending() {
         var info = database.flyway().info();
 
-        assertThat(info.applied()).extracting(migration -> migration.getVersion().getVersion()).containsExactly("1", "3"); // 2 is the app's
+        assertThat(info.applied()).extracting(migration -> migration.getVersion().getVersion()).containsExactly("1", "3", "5"); // 2 and 4 are the app's
         assertThat(info.applied()).noneMatch(migration -> migration.getState().isFailed());
         assertThat(info.pending()).isEmpty();
+    }
+
+    /** A row from before V5 is a gap of one due time. No released version has written such rows, but a hand may have. */
+    @Test
+    void aSkippedDueTimeFromBeforeGapsHadAnEndBecomesAGapOfOne() throws SQLException {
+        TestDatabase old = TestDatabase.createEmpty();
+        Flyway.configure().configuration(old.flyway().getConfiguration()).target("3").load().migrate();
+        try (Connection there = old.connect(); Statement statement = there.createStatement()) {
+            statement.execute("""
+                    INSERT INTO queues (name) VALUES ('q');
+                    INSERT INTO schedules (name, cron_expr, queue, job_type, next_run_at) VALUES ('s', '0 0 2 * * *', 'q', 't', now());
+                    INSERT INTO schedule_runs (schedule_id, scheduled_for, outcome)
+                    SELECT id, slot::timestamptz, outcome FROM schedules, (VALUES ('2027-01-12 02:00+00', 'SKIPPED_MISSED'),
+                           ('2027-01-13 02:00+00', 'ENQUEUED')) runs (slot, outcome)""");
+
+            old.flyway().migrate();
+
+            assertThat(strings(there, "SELECT outcome || ' ' || (skipped_to IS NOT DISTINCT FROM scheduled_for) || ' ' || coalesce(skipped_count, 0)"
+                    + " FROM schedule_runs ORDER BY scheduled_for")).containsExactly("SKIPPED_MISSED true 1", "ENQUEUED false 0");
+        }
     }
 
     @Test
@@ -92,6 +114,10 @@ class MigrationTest {
     }
 
     private static List<String> strings(String query) throws SQLException {
+        return strings(connection, query);
+    }
+
+    private static List<String> strings(Connection connection, String query) throws SQLException {
         List<String> values = new ArrayList<>();
         try (var statement = connection.createStatement(); var rows = statement.executeQuery(query)) {
             while (rows.next()) {

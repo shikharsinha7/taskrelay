@@ -92,6 +92,22 @@ class ConstraintsTest {
                 .contains("schedule_runs_outcome_check");
     }
 
+    /** The slot is at noon. A gap says where it ends, and nothing else does. */
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', textBlock = """
+            a gap that doesn't say where it ends     | skipped_to    | SKIPPED_MISSED | NULL                   | NULL
+            a gap that ends before it begins         | skipped_to    | SKIPPED_MISSED | 2027-01-12 11:59:59+00 | NULL
+            a gap of nothing                         | skipped_count | SKIPPED_MISSED | 2027-01-12 12:00:00+00 | 0
+            a due time that runs and is a gap        | skipped_to    | ENQUEUED       | 2027-01-12 12:00:00+00 | NULL
+            a due time that runs and says how many   | skipped_count | ENQUEUED       | NULL                   | 1
+            """, nullValues = "NULL")
+    void aBadGapIsRefused(String what, String constraint, String outcome, String skippedTo, Integer count) throws SQLException {
+        long schedule = queue.schedule("every PT1H", "now()");
+        assertRefused(CHECK_VIOLATION, () -> queue.execute("INSERT INTO schedule_runs (schedule_id, scheduled_for, outcome, skipped_to, skipped_count)"
+                + " VALUES (?, '2027-01-12 12:00:00+00', ?, ?::timestamptz, ?)", schedule, outcome, skippedTo, count))
+                .contains("schedule_runs_" + constraint);
+    }
+
     @Test
     void aJobOrAScheduleForAQueueThatDoesNotExistIsRefused() {
         assertRefused(FOREIGN_KEY_VIOLATION,

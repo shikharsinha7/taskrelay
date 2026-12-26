@@ -317,20 +317,24 @@ ON CONFLICT (id) DO UPDATE SET queues = EXCLUDED.queues, last_heartbeat_at = now
 UPDATE workers SET stopped_at = now() WHERE id = :worker_id;
 
 -- name: schedule_due
--- A cron tick, part 1 of 4. All four run in one transaction, so the row locks taken here last until it commits and
--- two schedulers never work on the same schedule. db_now is the only clock the tick uses.
-SELECT id, cron_expr, timezone, queue, job_type, payload, missed_run_policy, catch_up_limit, grace_seconds,
+-- A cron tick, part 1 of 4: the schedule that has been due for the longest time. All four parts run in one transaction, so the row
+-- lock taken here lasts until it commits, and two schedulers never work on the same schedule. db_now is the only clock the tick uses.
+-- One schedule at a time, because a transaction with several would fail as a whole if one of them can't be dealt with. :step_over are
+-- the ids of those that have just failed. They are still due, and would be the first ones again. The order is by time alone: at
+-- midnight thousands can be due at the same moment, and with the id in it, each look would sort them all.
+SELECT id, name, cron_expr, timezone, queue, job_type, payload, missed_run_policy, catch_up_limit, grace_seconds,
        next_run_at, now() AS db_now
 FROM schedules
-WHERE enabled AND next_run_at <= now()
+WHERE enabled AND next_run_at <= now() AND id <> ALL (:step_over)
 ORDER BY next_run_at
-LIMIT :limit
+LIMIT 1
 FOR UPDATE SKIP LOCKED;
 
 -- name: schedule_run_record
--- Part 2: record a due time. No row back: it was already recorded, so don't enqueue.
-INSERT INTO schedule_runs (schedule_id, scheduled_for, outcome)
-VALUES (:schedule_id, :scheduled_for, :outcome)
+-- Part 2: record a due time that runs, or a whole gap of due times that don't: from :scheduled_for to :skipped_to. No row back: that
+-- due time was already recorded, so don't enqueue.
+INSERT INTO schedule_runs (schedule_id, scheduled_for, outcome, skipped_to, skipped_count)
+VALUES (:schedule_id, :scheduled_for, :outcome, :skipped_to, :skipped_count)
 ON CONFLICT DO NOTHING
 RETURNING scheduled_for;
 

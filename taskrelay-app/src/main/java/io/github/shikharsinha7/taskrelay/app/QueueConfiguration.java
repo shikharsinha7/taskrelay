@@ -3,6 +3,8 @@ package io.github.shikharsinha7.taskrelay.app;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.shikharsinha7.taskrelay.app.demo.DemoHandlers;
 import io.github.shikharsinha7.taskrelay.background.Reaper;
+import io.github.shikharsinha7.taskrelay.schedule.CronParser;
+import io.github.shikharsinha7.taskrelay.schedule.Scheduler;
 import io.github.shikharsinha7.taskrelay.worker.Worker;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -12,7 +14,7 @@ import org.springframework.context.annotation.Configuration;
 
 /**
  * The role of this process. With {@code taskrelay.worker.enabled} it runs jobs, otherwise it answers the API. Both take
- * back the jobs of workers that went silent. When the process is asked to stop (SIGTERM), Spring closes the worker, and that
+ * back the jobs of workers that went silent, and both turn the due times of cron schedules into jobs. When the process is asked to stop (SIGTERM), Spring closes the worker, and that
  * happens before it closes the connection pool, which the worker needs to give unfinished jobs back.
  */
 @Configuration(proxyBeanMethods = false)
@@ -50,5 +52,17 @@ class QueueConfiguration {
     @ConditionalOnBooleanProperty(name = "taskrelay.worker.enabled", havingValue = false)
     Reaper reaper(HikariDataSource pool, QueueProperties properties) {
         return Reaper.start(pool, properties.reapEvery());
+    }
+
+    @Bean
+    CronParser cronParser() {
+        return new SpringCron();
+    }
+
+    /** In every process, whatever its role. If all but one are down, that one still does it. */
+    @Bean
+    @DependsOnDatabaseInitialization
+    Scheduler scheduler(HikariDataSource pool, CronParser cron) {
+        return Scheduler.start(pool, cron);
     }
 }

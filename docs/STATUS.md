@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W6.1 (CI in two jobs)   Last updated: 2026-12-25
+Project: TaskRelay   Step: W6.2 (the scheduler)   Last updated: 2026-12-25
 
 ## Checkpoint gates
 
@@ -49,8 +49,8 @@ Project: TaskRelay   Step: W6.1 (CI in two jobs)   Last updated: 2026-12-25
 | W5.4 | `fix(keys): a handler that asks right after a freeze is told that its lease is lost` (not in the plan) | done |
 | W5.5 | `fix(api): refuse unknown parameters and unread bodies on every endpoint` (not in the plan) | done |
 | W6.1 | `ci: run the chaos and mutant tests in a job of their own` (not in the plan) | done |
-| W6.2 | `feat(schedule): cron schedules with slot records and missed-run policies` | next |
-| W6.3 | `feat(api): create, change, trigger and delete schedules` (not in the plan) | |
+| W6.2 | `feat(schedule): cron schedules with slot records and missed-run policies` | done |
+| W6.3 | `feat(api): create, change, trigger and delete schedules` (not in the plan) | next |
 | W6.4 | `test(schedule): three competing schedulers never double-fire a slot` | |
 | W6.5 | `test(schedule): DST cases with the observed behaviour written down` | |
 | W7 | metrics and dashboard, `max_runtime`, retention | |
@@ -210,11 +210,17 @@ Project: TaskRelay   Step: W6.1 (CI in two jobs)   Last updated: 2026-12-25
 | 2026-12-25 | Build sandbox | W6.1: a plain `./mvnw verify`, and the two commands of `ci.yml`, each in a clean folder with an empty Maven cache | 577 tests (438 in the core, 139 in the app) = 542 in `test` + 35 in `chaos-and-mutants`. The names of the tests, compared one by one: none is in both jobs, none is missing. 5 min 7 s for all of them together, 3 min 18 s and 2 min 28 s for the two |
 | 2026-12-25 | Build sandbox | W6.1: a tag that no class has, as if somebody had mistyped the line in `ci.yml` | `test` runs the slow tests as well, so none is lost |
 | 2026-12-25 | Build sandbox | W6.1: the image built from the Maven files that `test` has downloaded | nothing downloaded again. Both jobs leave the same 556 files in `~/.m2`, so it doesn't matter which of them fills the cache |
+| 2026-12-25 | Build sandbox | W6.2: the plan's rule for a week without a scheduler, computed: a schedule that fires every second, at most 10,000 due times per tick, the policy for each tick | 61 ticks. `SKIP_TO_LATEST` starts 61 jobs instead of 1, `CATCH_UP` with a limit of 10 starts 671. The policy counts once for the whole outage now |
+| 2026-12-25 | Build sandbox | W6.2: 604,800 skipped due times (that week), three ways to write them down | One `INSERT` each: 20,000 took 3.5 s, so all of them about 105 s. All in one `INSERT`: 4.3 s and 58 MB, and a statement may take 5 s. One row for the gap needs two new columns, so there is a V5 |
+| 2026-12-25 | Build sandbox | W6.2: one step of the scheduler with Spring's cron, 7 days and 1,000 years behind, with each policy | 0.16 to 0.28 s, nearly all of it for counting what is skipped (a million at most). The first one in a new JVM took 0.8 s. 1, 10 and 60 jobs, and one row for the gap |
+| 2026-12-25 | Build sandbox | W6.2: 10,000 schedules due at the same moment | 43 to 51 s for one scheduler at first. `ORDER BY next_run_at, id` made PostgreSQL sort all that were due, for each of them. By time alone it's 2 ms each, some 20 s |
+| 2026-12-25 | Build sandbox | W6.2: `./mvnw verify` in a clean folder with an empty Maven cache | 639 tests green (490 in the core, 149 in the app) in 5 min 30 s |
+| 2026-12-25 | Build sandbox | W6.2: 69 mutants (which due times run, the scheduler, its four statements, V5 and the new query) | 69 of 69 caught. At first a due time exactly as old as the grace could get lost under `IGNORE` without a test noticing, a lost database could be blamed on the last schedule, which would have made the scheduler run in circles without a rest, and nobody tested that the time zone gets as far as the cron parser. Two more mutants never came to an end, and that doesn't count as caught: their tests have a limit of their own now |
 
 ## This step
 
-Done:      CI has two jobs side by side. The slow tests have one of their own, and together they run exactly what one job ran.
-Next:      W6.2: the scheduler.
+Done:      Every process runs a scheduler. Due times become jobs, each once, and after an outage the policy decides once for all of it.
+Next:      W6.3: schedules over HTTP. Until then they can only be written with SQL.
 Blocked:   Nothing.
 Not run yet: CI with two jobs, on GitHub.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
