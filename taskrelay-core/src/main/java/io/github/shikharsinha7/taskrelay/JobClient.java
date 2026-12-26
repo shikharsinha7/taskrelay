@@ -1,5 +1,6 @@
 package io.github.shikharsinha7.taskrelay;
 
+import io.github.shikharsinha7.taskrelay.sql.BadData;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.sql.Statements;
 import io.github.shikharsinha7.taskrelay.sql.Statements.DeadJob;
@@ -94,13 +95,8 @@ public final class JobClient {
             if (state.equals("23502") || state.equals("23503")) {
                 throw new QueueNotFoundException(spec.queue());
             }
-            // Not JSON at all, or JSON with an escaped NUL character, which PostgreSQL can't store in jsonb.
-            if (state.equals("22P02") || state.equals("22P05")) {
-                throw new IllegalArgumentException("payload is not JSON that PostgreSQL can store", e);
-            }
-            // The rest of class 22 is bad data too: a number with too many digits, a time after the end of the calendar.
-            if (state.startsWith("22")) {
-                throw new IllegalArgumentException("PostgreSQL can't store this job: " + e.getMessage().lines().findFirst().orElse(state), e);
+            if (BadData.isIn(e)) {
+                throw BadData.exception(e, "job");
             }
             throw e;
         }

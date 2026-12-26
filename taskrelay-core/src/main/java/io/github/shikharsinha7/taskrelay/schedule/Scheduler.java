@@ -1,6 +1,5 @@
 package io.github.shikharsinha7.taskrelay.schedule;
 
-import io.github.shikharsinha7.taskrelay.JobSpec;
 import io.github.shikharsinha7.taskrelay.background.Loop;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.sql.Statements.DueSchedule;
@@ -9,7 +8,6 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneId;
 import java.util.HashMap;
 import java.util.Map;
 import javax.sql.DataSource;
@@ -27,7 +25,7 @@ import org.slf4j.LoggerFactory;
  * <p><b>A schedule that can't be dealt with</b>, say because somebody has written {@code '61 * * * * *'} into the table, stops nobody
  * else. It stays as it is, enabled and overdue, and is tried again every second. It isn't switched off, because that isn't up to
  * one process: during a deploy an old version may not understand what a new one has written. To see such a schedule: the log says
- * once what's wrong with it, and {@code v_overdue_schedules} in scripts/verify.sql finds it.
+ * once what's wrong with it, {@link Schedule#problem} says it too, and {@code v_overdue_schedules} in scripts/verify.sql finds it.
  *
  * <p>The time is always the database's, so it doesn't matter whose clock is wrong.
  */
@@ -87,21 +85,32 @@ public final class Scheduler implements AutoCloseable {
         if (current == null) {
             return null;
         }
-        DueTimes due = DueTimes.of(cron.parse(current.cronExpr(), ZoneId.of(current.timezone())), current.policy(), current.catchUpLimit(),
-                current.graceSeconds(), current.nextRunAt(), current.now());
-        JobSpec job = JobSpec.of(current.jobType()).queue(current.queue()).payload(current.payload()).build();
+        Meaning meaning = Meaning.of(cron, current.cronExpr(), current.timezone(), current.queue(), current.jobType(), current.payload());
+        DueTimes due = DueTimes.of(meaning.times(), current.policy(), current.catchUpLimit(), current.graceSeconds(), current.nextRunAt(),
+                current.now());
 
         if (due.skipped() != null) {
-            sql.recordSkipped(connection, current.id(), due.skipped().first(), due.skipped().last(), due.skipped().count());
+            recordGap(sql, connection, due.skipped(), meaning.times());
         }
         for (Instant time : due.toRun()) {
             if (sql.recordRun(connection, current.id(), time)) { // false: it has run already
-                long id = sql.enqueue(connection, job).orElseThrow(); // the job has no key that could be taken
+                long id = sql.enqueue(connection, meaning.job()).orElseThrow(); // the job has no key that could be taken
                 sql.linkRun(connection, current.id(), time, id);
             }
         }
         sql.advanceSchedule(connection, current.id(), due.next());
         return due;
+    }
+
+    /** If somebody has triggered the schedule in the second of the first due time, that one has run, and the gap begins with the next. */
+    private void recordGap(Statements sql, Connection connection, DueTimes.Skipped gap, CronTimes times) throws SQLException {
+        if (sql.recordSkipped(connection, current.id(), gap.first(), gap.last(), gap.count())) {
+            return;
+        }
+        Instant second = times.next(gap.first());
+        if (!second.isAfter(gap.last())) {
+            sql.recordSkipped(connection, current.id(), second, gap.last(), gap.count() == null ? null : gap.count() - 1);
+        }
     }
 
     private void tellWhatWasSkipped(DueTimes due) {

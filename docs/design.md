@@ -190,8 +190,11 @@ plan; the rest came up while writing this document.
 | T-F-41 | A queue is paused while a worker is claiming from it | That claim has seen the queue as it was and may still take its jobs, just after the pause has returned. Every claim that begins later takes nothing | `depth.running` in the answer to the pause, and again a moment later |
 | T-F-42 | A type of job with a high priority is down, and all its jobs wait for their next attempt in front of the others | The claim visits one priority after the other and reads only ready jobs, so the backlog doesn't slow it down (section 7) | Claim latency |
 | T-F-43 | A worker freezes with a keyed job past its lease, and wakes up while the next job of the key is at work | Two handlers of one key, although only one job is `running`. In a transactional handler the late one's work is rolled back, and the next one waits at the rows it has locked. Other work can mix (section 6) | `taskrelay_fenced_total` |
-| T-F-44 | One schedule can't be dealt with: a cron expression or a time zone that somebody has mistyped in SQL | Its transaction fails, and no other. It stays due, is stepped over, and is tried again every second until it's repaired | The log, once; `v_overdue_schedules` |
+| T-F-44 | One schedule can't be dealt with: a cron expression or a time zone that somebody has mistyped in SQL | Its transaction fails, and no other. It stays due, is stepped over, and is tried again every second until it's repaired | The log, once; `problem` in the API; `v_overdue_schedules` |
 | T-F-45 | The last run is still going when the next one is due, or the queue is paused for a day | The next job is enqueued all the same. Jobs can overlap, and after a pause all of them start (section 7) | Queue depth |
+| T-F-46 | Somebody changes, triggers or deletes a schedule while a scheduler is at it | They wait for the row, a few milliseconds, and then see what the scheduler has left behind. A scheduler never waits, it steps over a locked row | – |
+| T-F-47 | A schedule is switched on again after a month, or gets another expression or time zone | It begins anew: the next run is the first one from now on, and no policy asks about the time in between | – |
+| T-F-48 | A schedule is triggered by hand in the second of a due time, or twice in one second | One run and one job. Whoever triggers second hears `"deduplicated": true` and which job it is | – |
 
 ## 6. API
 
@@ -212,8 +215,11 @@ without a worker, because requests there would share the connection pool with th
 | `GET /v1/queues`, `GET /v1/queues/{name}` | Settings and depth by status | `200` | W5.1 |
 | `PUT /v1/queues/{name}` | Create a queue or change its settings: `{max_attempts?, lease_seconds?, paused?}` | `201` or `200` | W5.1 |
 | `POST /v1/queues/{name}/pause`, `/resume` | Stop and restart claiming | `200` | W5.1 |
-| `POST`, `GET`, `PATCH`, `DELETE /v1/schedules` | Cron schedules | `201`, `200` or `204` | week 6 |
-| `POST /v1/schedules/{id}/trigger` | Fire now, at most once per second | `202` | week 6 |
+| `POST /v1/schedules` | Create a cron schedule: `{name, cron_expr, job_type, timezone?, queue?, payload?, missed_run_policy?, catch_up_limit?, grace_seconds?, enabled?}` | `201` | W6.3 |
+| `GET /v1/schedules`, `GET /v1/schedules/{id}` | All of them; or one, with its payload and its 20 newest runs | `200` | W6.3 |
+| `PATCH /v1/schedules/{id}` | Change what the body says and nothing else | `200` | W6.3 |
+| `DELETE /v1/schedules/{id}` | Delete it with the record of its runs. Its jobs stay | `204` | W6.3 |
+| `POST /v1/schedules/{id}/trigger` | Run it now, at most once per second | `202`, or `200` with `"deduplicated": true` | W6.3 |
 | `GET /v1/stats` | Depth, oldest ready age, workers alive | `200` | week 7 |
 | `GET /actuator/health`, `/actuator/prometheus` | Operations, no token | `200` | P2, week 7 |
 
@@ -310,6 +316,71 @@ What goes on during a pause:
 
 A worker that has been idle notices the end of the pause within about a second.
 
+**Schedules.** What a new one gets if the request doesn't say, and what it means. How the scheduler works is in section
+7.
+
+| Field | Default | |
+|---|---|---|
+| `name` | has to be there | Up to 200 characters, and no other schedule may have it |
+| `cron_expr` | has to be there | Six fields, seconds first: `0 30 9 * * MON-FRI`. Also `@hourly`, `@daily` and so on. It's what Spring's `CronExpression` reads, so a crontab line needs a `0` in front |
+| `timezone` | `UTC` | Whose clocks the expression means: `Asia/Kolkata`, `Europe/Berlin` |
+| `job_type` | has to be there | A handler has to have that name, as for a job |
+| `queue`, `payload` | `default`, `{}` | The same for every job |
+| `missed_run_policy` | `SKIP_TO_LATEST` | What runs after an outage. The other two are `CATCH_UP` and `IGNORE` |
+| `catch_up_limit` | 10 | For `CATCH_UP`: how many jobs at most, 1 to 1,000 |
+| `grace_seconds` | 60 | How far it may be behind before that counts as an outage. Less than 5 counts as 5 |
+| `enabled` | `true` | Switched off, it's never due |
+
+An expression that is never due, such as `0 0 0 30 2 *` for the 30th of February, is refused with `INVALID_CRON`.
+
+*What a `PATCH` does to the next run.* With another `cron_expr` or `timezone`, and when it's switched on again, the
+schedule begins anew: the next run is the first one from now on. A schedule that was off for a month doesn't run the
+month. Every other change leaves `next_run_at` alone, and so does an expression that is what it was already. If the
+schedule is behind at that moment, it stays behind, and the new policy decides about it. The `PATCH` locks the row, so
+if a scheduler is just at it, the `PATCH` waits these few milliseconds and then changes what the scheduler leaves
+behind. A scheduler never waits, it steps over the row. That makes switching off exact, unlike the pause of a queue:
+once the answer is there, no due time creates a job any more.
+
+*A trigger* runs the schedule by hand, whether it's switched on or not, and even if its expression makes no sense. Its
+due times stay as they are. The job is recorded for the second it's in, like a due time, and a schedule has one run per
+second at most. So these three are the same run, and get the same job:
+
+- Two triggers in one second. The second one is answered with `200`, `"deduplicated": true` and the job of the first.
+- A trigger in the second of a due time that has already been dealt with. Again `200`, with the job of the due time.
+- A due time in the second of a trigger. The trigger has been answered with `202`, and the scheduler finds the second
+  taken and goes on to the next one. If somebody triggers the job of two o'clock at two o'clock, it runs once and not
+  twice. The same goes for the first due time of an outage: it has run, and what is skipped begins with the next one. A
+  trigger later in an outage is a run of its own, and the gap's `skipped_count` still counts its second.
+
+This isn't an `Idempotency-Key`. A client that repeats a trigger two seconds later gets a second job.
+
+*A schedule with a problem* can only come from SQL, because the API refuses it. `GET` shows what's wrong with it in
+`problem`, which is `null` otherwise. It can always be switched off. Every other change has to leave a schedule that
+makes sense.
+
+```
+POST /v1/schedules
+{"name": "morning-report", "cron_expr": "0 0 9 * * MON-FRI", "timezone": "Asia/Kolkata", "job_type": "effect"}
+
+201 Created
+{"id": 3, "name": "morning-report", "cron_expr": "0 0 9 * * MON-FRI", "timezone": "Asia/Kolkata", "queue": "default",
+ "job_type": "effect", "missed_run_policy": "SKIP_TO_LATEST", "catch_up_limit": 10, "grace_seconds": 60, "enabled": true,
+ "next_run_at": "2027-01-13T03:30:00Z", "problem": null, "created_at": "2027-01-12T09:00:00Z", "payload": {}}
+
+POST /v1/schedules/3/trigger
+
+202 Accepted
+{"job_id": 8813, "scheduled_for": "2027-01-12T09:04:11Z", "deduplicated": false}
+```
+
+`GET /v1/schedules/3` adds `runs`, the newest first. Each is a due time with its job, or a gap of due times that were
+skipped after an outage:
+
+```
+{"scheduled_for": "2027-01-04T03:30:00Z", "outcome": "SKIPPED_MISSED", "job_id": null,
+ "skipped_to": "2027-01-11T03:30:00Z", "skipped_count": 6}
+```
+
 **The same `Idempotency-Key` twice.** Same type and payload: the first job comes back with `200`, whatever state it's
 in. A different type or payload: `422 IDEMPOTENCY_KEY_REUSED`, as in LedgerCore. (The plan's error list doesn't have
 this case. Returning the old job would tell the caller its new job exists when it doesn't.) A `dedupe_key` is not
@@ -320,7 +391,7 @@ compared: it means "something for this key is already pending", and that's the a
 | 400 | `INVALID_REQUEST`, `INVALID_PRIORITY`, `INVALID_CRON`, `INVALID_TIMEZONE` | Bad input |
 | 401 | `UNAUTHENTICATED` | Missing or wrong token |
 | 404 | `JOB_NOT_FOUND`, `QUEUE_NOT_FOUND`, `SCHEDULE_NOT_FOUND` | |
-| 409 | `JOB_NOT_CANCELLABLE`, `JOB_NOT_DEAD`, `DEDUPE_KEY_TAKEN`, `SCHEDULE_NAME_TAKEN` | The job or schedule is in another state, or a newer one has its key |
+| 409 | `JOB_NOT_CANCELLABLE`, `JOB_NOT_DEAD`, `DEDUPE_KEY_TAKEN`, `SCHEDULE_NAME_TAKEN` | The job is in another state, a newer one has its key, or another schedule has the name |
 | 413 | `PAYLOAD_TOO_LARGE` | |
 | 422 | `IDEMPOTENCY_KEY_REUSED`, `UNKNOWN_JOB_TYPE` | The key belongs to another job; no handler has that name |
 | 500 | `INTERNAL` | A bug |
@@ -348,7 +419,7 @@ Idempotency-Key: 1b4e28ba-2fa1-11d2-883f-0016d3cca427
 
 **From Java.** `JobClient.enqueue(connection, spec)` runs on the caller's own connection, so the job exists if and only
 if the caller's transaction commits. This is the main reason to keep a queue in the database. `QueueAdmin` does what the
-endpoints for queues do; they only translate.
+endpoints for queues do, and `ScheduleAdmin` what those for schedules do; they only translate.
 
 ## 7. Concurrency plan
 
@@ -605,11 +676,11 @@ silent.
 *One schedule per transaction.* The plan had up to 50 in one. Then a single row that can't be dealt with, say one whose
 cron expression begins with second 61, written with SQL, rolls back the other 49, a second later again, and so on for
 ever. Now it fails alone, is stepped over until all others had their turn, and is tried again a second later. It stays
-enabled, and stays overdue.
-The scheduler doesn't switch it off: during a deploy an old process may not understand what a new one has written, and
-one process shouldn't decide for all. It's easy to find: the log says once what's wrong with it, and
-`v_overdue_schedules` in `scripts/verify.sql` lists it. In the build sandbox a schedule takes about 2 ms, so one process
-can start some 400 a second. With 10,000 daily ones at midnight, the last job comes some 20 seconds late.
+enabled, and stays overdue. The scheduler doesn't switch it off: during a deploy an old process may not understand what
+a new one has written, and one process shouldn't decide for all. It's easy to find: the log says once what's wrong with
+it, the API shows it as the schedule's `problem`, and `v_overdue_schedules` in `scripts/verify.sql` lists it. In the
+build sandbox a schedule takes about 2 ms, so one process can start some 400 a second. With 10,000 daily ones at
+midnight, the last job comes some 20 seconds late.
 
 *What "missed" means.* Schedulers look once a second, so every due time is found a little late, and that isn't an
 outage. The plan called a due time missed if it was older than `grace_seconds`, one by one, and design.md had yet
@@ -669,8 +740,11 @@ Counting stops at a million, which is 11 days. Beyond that `skipped_count` is NU
 *If `next_run_at` is moved back by hand,* what has run doesn't run again, because the rows are still there. If it's set
 to a time that isn't a due time of the expression, the next one that is counts.
 
-**Deleting a schedule** deletes its slots in the same transaction (a foreign key refuses it otherwise). The jobs it
-created stay.
+**Deleting a schedule** deletes the record of its runs with it (a foreign key refuses it otherwise). The jobs it created
+stay. A schedule that fires every second has 86,400 runs a day, and after some months they can't be deleted within the 5
+s that a statement has. So they go in pieces of 100,000, the oldest first, each in a transaction of its own, and the
+last piece together with the schedule. If that fails halfway, a part of the history is gone, and the schedule is still
+there and goes on as before.
 
 ## 8. Test plan
 

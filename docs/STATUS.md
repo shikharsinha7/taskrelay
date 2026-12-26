@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W6.2 (the scheduler)   Last updated: 2026-12-25
+Project: TaskRelay   Step: W6.3 (schedules over HTTP)   Last updated: 2026-12-26
 
 ## Checkpoint gates
 
@@ -50,8 +50,8 @@ Project: TaskRelay   Step: W6.2 (the scheduler)   Last updated: 2026-12-25
 | W5.5 | `fix(api): refuse unknown parameters and unread bodies on every endpoint` (not in the plan) | done |
 | W6.1 | `ci: run the chaos and mutant tests in a job of their own` (not in the plan) | done |
 | W6.2 | `feat(schedule): cron schedules with slot records and missed-run policies` | done |
-| W6.3 | `feat(api): create, change, trigger and delete schedules` (not in the plan) | next |
-| W6.4 | `test(schedule): three competing schedulers never double-fire a slot` | |
+| W6.3 | `feat(api): create, change, trigger and delete schedules` (not in the plan) | done |
+| W6.4 | `test(schedule): three competing schedulers never double-fire a slot` | next |
 | W6.5 | `test(schedule): DST cases with the observed behaviour written down` | |
 | W7 | metrics and dashboard, `max_runtime`, retention | |
 | W8 | benchmarks, bloat experiment, README and docs; tag `v1.0` | |
@@ -216,11 +216,17 @@ Project: TaskRelay   Step: W6.2 (the scheduler)   Last updated: 2026-12-25
 | 2026-12-25 | Build sandbox | W6.2: 10,000 schedules due at the same moment | 43 to 51 s for one scheduler at first. `ORDER BY next_run_at, id` made PostgreSQL sort all that were due, for each of them. By time alone it's 2 ms each, some 20 s |
 | 2026-12-25 | Build sandbox | W6.2: `./mvnw verify` in a clean folder with an empty Maven cache | 639 tests green (490 in the core, 149 in the app) in 5 min 30 s |
 | 2026-12-25 | Build sandbox | W6.2: 69 mutants (which due times run, the scheduler, its four statements, V5 and the new query) | 69 of 69 caught. At first a due time exactly as old as the grace could get lost under `IGNORE` without a test noticing, a lost database could be blamed on the last schedule, which would have made the scheduler run in circles without a rest, and nobody tested that the time zone gets as far as the cron parser. Two more mutants never came to an end, and that doesn't count as caught: their tests have a limit of their own now |
+| 2026-12-26 | Build sandbox | W6.3: `./mvnw verify` in a clean folder with an empty Maven cache | 702 tests green (525 in the core, 177 in the app) in 5 min 32 s |
+| 2026-12-25 | Build sandbox | W6.3: `NothingIsIgnoredTest` as it was, with the six new endpoints | green: the check in front of the endpoints covers them by itself. Then the test was made to find by itself, too, which endpoints read a body |
+| 2026-12-25 | Build sandbox | W6.3: 68 mutants of `ScheduleAdmin`, its rules and its statements, and 29 of the endpoints | 97 of 97 caught. Four survived at first: a bad expression could slip in beside `"enabled": false`; a trigger that doesn't lock the schedule's row, which can deadlock with a scheduler; the time zone (see W6.2); and the new endpoints in a worker's process, where nobody looked for them |
+| 2026-12-26 | Build sandbox | W6.3: a schedule triggered by hand in the very second it was due, while no scheduler was running, and an outage after that | At first the gap of skipped due times wasn't written down, because its first second was taken. No test had asked; it was found by reading. Now the gap begins with the next due time |
+| 2026-12-25 | Build sandbox | W6.3: a payload of 60 KB without spaces | PostgreSQL stores JSON with a space after each comma, and then it has 90 KB. No job may be that large, so the schedule would have been accepted and never run. It's refused now |
+| 2026-12-25 | Build sandbox | W6.3: deleting a schedule with a month of runs, one per second (2.6 million) | 3.4 s in 26 pieces, the slowest 0.26 s. In one piece it would run into the limit of 5 s per statement after some months |
 
 ## This step
 
-Done:      Every process runs a scheduler. Due times become jobs, each once, and after an outage the policy decides once for all of it.
-Next:      W6.3: schedules over HTTP. Until then they can only be written with SQL.
+Done:      Schedules can be created, looked at, changed, triggered and deleted over HTTP and from Java.
+Next:      W6.4: three schedulers at once, one that dies, and the chaos run with a schedule.
 Blocked:   Nothing.
 Not run yet: CI with two jobs, on GitHub.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,

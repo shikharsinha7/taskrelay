@@ -243,6 +243,15 @@ public final class TestQueue implements AutoCloseable {
         }
     }
 
+    /** The same for any connection to this database, for a test that doesn't know which one it will be. */
+    public void waitUntilSomebodyIsBlocked() throws Exception {
+        Instant deadline = Instant.now().plusSeconds(10);
+        while (rows("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'").isEmpty()) {
+            assertThat(Instant.now()).as("nobody ever had to wait").isBefore(deadline);
+            Thread.sleep(10);
+        }
+    }
+
     public static int execute(Connection on, String sql, Object... values) throws SQLException {
         try (PreparedStatement statement = prepare(on, sql, values)) {
             statement.execute();

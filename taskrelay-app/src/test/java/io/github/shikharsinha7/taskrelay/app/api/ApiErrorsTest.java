@@ -13,6 +13,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.MethodOrderer;
@@ -231,6 +232,76 @@ class ApiErrorsTest {
                 .contains("no handler for jobs of type \"efect\"");
     }
 
+    /** Each is sent as a new schedule and as a change to one that is there, and neither does anything. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "\"cron_expr\": \"0 2 * * *\"           | INVALID_CRON     | must consist of 6 fields (found 5",
+            "\"cron_expr\": \"61 * * * * *\"        | INVALID_CRON     | (valid values 0 - 59): 61",
+            "\"cron_expr\": \"\"                    | INVALID_CRON     | must not be empty",
+            "\"cron_expr\": \"0 0 0 30 2 *\"        | INVALID_CRON     | \"0 0 0 30 2 *\" is never due",
+            "\"timezone\": \"Mars/Base\"            | INVALID_TIMEZONE | no time zone \"Mars/Base\"",
+            "\"timezone\": \"IST\"                  | INVALID_TIMEZONE | such as UTC, Asia/Kolkata",
+            "\"job_type\": \"efect\"                | UNKNOWN_JOB_TYPE | no handler for jobs of type \"efect\"",
+            "\"queue\": \"emial\"                   | QUEUE_NOT_FOUND  | no queue called emial",
+            "\"queue\": \"\"                        | INVALID_REQUEST  | queue must be 1 to 200 characters",
+            "\"name\": \" \"                        | INVALID_REQUEST  | name must be 1 to 200 characters",
+            "\"name\": \"a\\u0000b\"                | INVALID_REQUEST  | PostgreSQL can't store this schedule",
+            "\"payload\": \"\\u0000\"               | INVALID_REQUEST  | payload is not JSON that PostgreSQL can store",
+            "\"missed_run_policy\": \"catch_up\"    | INVALID_REQUEST  | must be CATCH_UP, SKIP_TO_LATEST or IGNORE",
+            "\"catch_up_limit\": 0                  | INVALID_REQUEST  | the catch-up limit must be from 1 to 1000, not 0",
+            "\"catch_up_limit\": 1001               | INVALID_REQUEST  | the catch-up limit must be from 1 to 1000, not 1001",
+            "\"grace_seconds\": -1                  | INVALID_REQUEST  | the grace must not be negative",
+            "\"grace_seconds\": 1.5                 | INVALID_REQUEST  | grace_seconds must be a whole number",
+            "\"enabled\": \"yes\"                   | INVALID_REQUEST  | enabled must be true or false",
+            "\"cron\": \"* * * * * *\"              | INVALID_REQUEST  | unknown field \"cron\""})
+    void aScheduleThatMakesNoSense(String field, ErrorCode code, String detail) throws Exception {
+        String key = field.substring(0, field.indexOf(':'));
+        String other = schedule("");
+        String fields = "\"name\": \"new-" + queue + "\", \"cron_expr\": \"0 0 2 * * *\", \"job_type\": \"effect\"";
+        String complete = "{" + (fields.contains(key + ":") ? fields.replaceFirst(key + ": \"[^\"]*\"", Matcher.quoteReplacement(field))
+                : fields + ", " + field) + "}";
+        String before = api.get("/v1/schedules").text();
+
+        for (Answer answer : List.of(api.post("/v1/schedules", complete), api.patch(other, "{" + field + "}"))) {
+            assertProblem(answer, switch (code) {
+                case UNKNOWN_JOB_TYPE -> 422;
+                case QUEUE_NOT_FOUND -> 404;
+                default -> 400;
+            }, code).contains(detail);
+        }
+        assertThat(api.get("/v1/schedules").text()).as("nothing has changed").isEqualTo(before);
+    }
+
+    @Test
+    void aScheduleWithoutWhatItNeeds() throws Exception {
+        assertProblem(api.post("/v1/schedules", "{\"cron_expr\": \"0 0 2 * * *\", \"job_type\": \"effect\"}"), 400, ErrorCode.INVALID_REQUEST)
+                .contains("name is missing");
+        assertProblem(api.post("/v1/schedules", "{\"name\": \"x\", \"job_type\": \"effect\"}"), 400, ErrorCode.INVALID_REQUEST)
+                .contains("the cron expression is missing");
+        assertProblem(api.post("/v1/schedules", "{\"name\": \"x\", \"cron_expr\": \"0 0 2 * * *\"}"), 400, ErrorCode.INVALID_REQUEST)
+                .contains("the type of the jobs is missing");
+        assertProblem(api.post("/v1/schedules", ""), 400, ErrorCode.INVALID_REQUEST);
+        assertProblem(api.patch(schedule(""), "{\"payload\": \"" + "x".repeat(64 * 1024) + "\"}"), 413, ErrorCode.PAYLOAD_TOO_LARGE);
+    }
+
+    @Test
+    void aScheduleThatIsNotThere() throws Exception {
+        assertProblem(api.get("/v1/schedules/-1"), 404, ErrorCode.SCHEDULE_NOT_FOUND).contains("no schedule -1");
+        assertProblem(api.patch("/v1/schedules/-1", "{}"), 404, ErrorCode.SCHEDULE_NOT_FOUND);
+        assertProblem(api.post("/v1/schedules/-1/trigger"), 404, ErrorCode.SCHEDULE_NOT_FOUND);
+        assertProblem(api.send(api.request("/v1/schedules/-1").DELETE()), 404, ErrorCode.SCHEDULE_NOT_FOUND);
+        assertProblem(api.get("/v1/schedules/nightly"), 400, ErrorCode.INVALID_REQUEST);
+    }
+
+    @Test
+    void aNameThatAnotherScheduleHas() throws Exception {
+        String name = api.get(schedule("")).string("name");
+
+        assertProblem(api.post("/v1/schedules", "{\"name\": \"" + name + "\", \"cron_expr\": \"0 0 2 * * *\", \"job_type\": \"effect\"}"), 409,
+                ErrorCode.SCHEDULE_NAME_TAKEN).contains("a schedule called \"" + name + "\" already");
+        assertProblem(api.patch(schedule("-2"), "{\"name\": \"" + name + "\"}"), 409, ErrorCode.SCHEDULE_NAME_TAKEN);
+    }
+
     /** A bug, here a query about a table that is gone. The answer gives nothing away. */
     @Test
     void aBug() throws Exception {
@@ -327,6 +398,13 @@ class ApiErrorsTest {
         Answer answer = api.post("/v1/jobs", "{\"type\": \"effect\", \"queue\": \"" + queue + "\"" + more + "}");
         assertThat(answer.status()).isEqualTo(201);
         return answer.get("id").asLong();
+    }
+
+    /** Returns the path of a schedule that's due once a year. */
+    private String schedule(String suffix) throws Exception {
+        Answer created = api.post("/v1/schedules", "{\"name\": \"" + queue + suffix + "\", \"cron_expr\": \"0 0 0 1 1 *\", \"job_type\": \"effect\"}");
+        assertThat(created.status()).as(created.text()).isEqualTo(201);
+        return created.location().orElseThrow();
     }
 
     /** Returns the detail, for a closer look. */

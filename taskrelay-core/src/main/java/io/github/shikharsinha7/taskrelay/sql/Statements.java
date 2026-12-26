@@ -8,6 +8,8 @@ import io.github.shikharsinha7.taskrelay.JobReader.JobWithAttempts;
 import io.github.shikharsinha7.taskrelay.JobSpec;
 import io.github.shikharsinha7.taskrelay.QueueSettings;
 import io.github.shikharsinha7.taskrelay.schedule.MissedRunPolicy;
+import io.github.shikharsinha7.taskrelay.schedule.Schedule;
+import io.github.shikharsinha7.taskrelay.schedule.ScheduleRun;
 import io.github.shikharsinha7.taskrelay.worker.ClaimedJob;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -259,8 +261,70 @@ public final class Statements {
         query("schedule_run_link", connection).set("schedule_id", scheduleId).set("scheduled_for", dueTime).set("job_id", jobId).update();
     }
 
+    /** The job of a due time that is recorded. Empty if it isn't recorded, or if its job is gone. */
+    public Optional<Long> findScheduledJob(Connection connection, long scheduleId, Instant dueTime) throws SQLException {
+        return query("find_scheduled_job", connection).set("schedule_id", scheduleId).set("scheduled_for", dueTime)
+                .list(row -> row.getObject("job_id", Long.class)).stream().filter(Objects::nonNull).findFirst();
+    }
+
     public void advanceSchedule(Connection connection, long scheduleId, Instant nextRunAt) throws SQLException {
         query("schedule_advance", connection).set("id", scheduleId).set("next_run_at", nextRunAt).update();
+    }
+
+    /** The database's time at this moment, and not when the transaction began. */
+    public Instant clock(Connection connection) throws SQLException {
+        return query("clock", connection).first(row -> instant(row, "now")).orElseThrow();
+    }
+
+    /** By name. With an id only that schedule, if it's there; with null all of them. */
+    public List<Schedule> listSchedules(Connection connection, Long id) throws SQLException {
+        return query("list_schedules", connection).set("id", id).list(Statements::schedule);
+    }
+
+    /** The schedule, and nobody else can change it until the transaction ends. Waits for whoever is at it. */
+    public Optional<Schedule> lockSchedule(Connection connection, long id) throws SQLException {
+        return query("lock_schedule", connection).set("id", id).first(Statements::schedule);
+    }
+
+    private static Schedule schedule(ResultSet row) throws SQLException {
+        return new Schedule(row.getLong("id"), row.getString("name"), row.getString("cron_expr"), row.getString("timezone"),
+                row.getString("queue"), row.getString("job_type"), row.getString("payload"),
+                MissedRunPolicy.valueOf(row.getString("missed_run_policy")), row.getInt("catch_up_limit"), row.getInt("grace_seconds"),
+                row.getBoolean("enabled"), instant(row, "next_run_at"), instant(row, "created_at"), null);
+    }
+
+    /** The new schedule's id. Fails with SQLSTATE 23505 if the name is taken, and with 23503 if there is no such queue. */
+    public long createSchedule(Connection connection, Schedule schedule, Instant nextRunAt) throws SQLException {
+        return settings("create_schedule", connection, schedule, nextRunAt).first(row -> row.getLong("id")).orElseThrow();
+    }
+
+    /** Fails like {@link #createSchedule}. */
+    public void changeSchedule(Connection connection, Schedule schedule, Instant nextRunAt) throws SQLException {
+        settings("change_schedule", connection, schedule, nextRunAt).set("id", schedule.id()).update();
+    }
+
+    private Query settings(String statement, Connection connection, Schedule schedule, Instant nextRunAt) {
+        return query(statement, connection).set("name", schedule.name()).set("cron_expr", schedule.cronExpr())
+                .set("timezone", schedule.timezone()).set("queue", schedule.queue()).set("job_type", schedule.jobType())
+                .set("payload", schedule.payload()).set("missed_run_policy", schedule.missedRunPolicy().name())
+                .set("catch_up_limit", schedule.catchUpLimit()).set("grace_seconds", schedule.graceSeconds())
+                .set("enabled", schedule.enabled()).set("next_run_at", nextRunAt);
+    }
+
+    /** The newest due times, the newest first. */
+    public List<ScheduleRun> listScheduleRuns(Connection connection, long scheduleId, int limit) throws SQLException {
+        return query("list_schedule_runs", connection).set("id", scheduleId).set("limit", limit).list(row -> new ScheduleRun(
+                instant(row, "scheduled_for"), row.getString("outcome"), row.getObject("job_id", Long.class), instant(row, "skipped_to"),
+                row.getObject("skipped_count", Long.class)));
+    }
+
+    /** Deletes up to {@code limit} of them, the oldest first. Returns how many. */
+    public int deleteScheduleRuns(Connection connection, long scheduleId, int limit) throws SQLException {
+        return query("delete_schedule_runs", connection).set("id", scheduleId).set("limit", limit).update();
+    }
+
+    public void deleteSchedule(Connection connection, long scheduleId) throws SQLException {
+        query("delete_schedule", connection).set("id", scheduleId).update();
     }
 
     /** The job and its attempts, first to last, from the same moment. Empty if there is no such job. */

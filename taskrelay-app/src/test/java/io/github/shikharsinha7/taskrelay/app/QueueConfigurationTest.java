@@ -23,6 +23,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 /** The two roles of the one application, each started on a database that is still empty. */
 class QueueConfigurationTest {
@@ -52,6 +53,8 @@ class QueueConfigurationTest {
                     + app.getEnvironment().getProperty("local.server.port") + "/v1/jobs")).header("Authorization", "Bearer t").build();
 
             assertThat(http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(404);
+            assertThat(app.getBean("requestMappingHandlerMapping", RequestMappingHandlerMapping.class).getHandlerMethods().keySet())
+                    .as("nor any other endpoint, whoever adds it").noneMatch(endpoint -> endpoint.toString().contains("/v1/"));
         }
     }
 

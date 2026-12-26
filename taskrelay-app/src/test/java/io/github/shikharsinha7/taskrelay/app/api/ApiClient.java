@@ -63,6 +63,10 @@ final class ApiClient {
         return send(request(path).header("Content-Type", "application/json").PUT(BodyPublishers.ofString(json)));
     }
 
+    Answer patch(String path, String json) throws Exception {
+        return send(request(path).header("Content-Type", "application/json").method("PATCH", BodyPublishers.ofString(json)));
+    }
+
     static JsonNode parse(String json) {
         return JSON.readTree(json);
     }

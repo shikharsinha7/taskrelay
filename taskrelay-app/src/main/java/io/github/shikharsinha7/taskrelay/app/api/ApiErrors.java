@@ -7,6 +7,10 @@ import io.github.shikharsinha7.taskrelay.JobNotDeadException;
 import io.github.shikharsinha7.taskrelay.JobNotFoundException;
 import io.github.shikharsinha7.taskrelay.PayloadTooLargeException;
 import io.github.shikharsinha7.taskrelay.QueueNotFoundException;
+import io.github.shikharsinha7.taskrelay.schedule.InvalidCronException;
+import io.github.shikharsinha7.taskrelay.schedule.InvalidTimezoneException;
+import io.github.shikharsinha7.taskrelay.schedule.ScheduleNameTakenException;
+import io.github.shikharsinha7.taskrelay.schedule.ScheduleNotFoundException;
 import java.sql.SQLException;
 import java.sql.SQLTransientException;
 import org.slf4j.Logger;
@@ -51,6 +55,26 @@ class ApiErrors extends ResponseEntityExceptionHandler {
     @ExceptionHandler
     ProblemDetail noSuchQueue(QueueNotFoundException e) {
         return ErrorCode.QUEUE_NOT_FOUND.problem(e.getMessage());
+    }
+
+    @ExceptionHandler
+    ProblemDetail noSuchSchedule(ScheduleNotFoundException e) {
+        return ErrorCode.SCHEDULE_NOT_FOUND.problem(e.getMessage());
+    }
+
+    @ExceptionHandler
+    ProblemDetail scheduleNameTaken(ScheduleNameTakenException e) {
+        return ErrorCode.SCHEDULE_NAME_TAKEN.problem(e.getMessage());
+    }
+
+    @ExceptionHandler
+    ProblemDetail invalidCron(InvalidCronException e) {
+        return ErrorCode.INVALID_CRON.problem(e.getMessage());
+    }
+
+    @ExceptionHandler
+    ProblemDetail invalidTimezone(InvalidTimezoneException e) {
+        return ErrorCode.INVALID_TIMEZONE.problem(e.getMessage());
     }
 
     @ExceptionHandler

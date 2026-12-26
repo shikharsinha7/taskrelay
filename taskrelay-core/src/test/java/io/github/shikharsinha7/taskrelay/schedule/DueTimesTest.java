@@ -4,7 +4,6 @@ import static io.github.shikharsinha7.taskrelay.schedule.MissedRunPolicy.CATCH_U
 import static io.github.shikharsinha7.taskrelay.schedule.MissedRunPolicy.IGNORE;
 import static io.github.shikharsinha7.taskrelay.schedule.MissedRunPolicy.SKIP_TO_LATEST;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 import io.github.shikharsinha7.taskrelay.schedule.DueTimes.Skipped;
 import io.github.shikharsinha7.taskrelay.support.TestCron;
@@ -131,12 +130,6 @@ class DueTimesTest {
                 .isEqualTo(new DueTimes(List.of(NOON), null, NOON.plusSeconds(3600)));
         assertThat(DueTimes.of(EVERY_HOUR, SKIP_TO_LATEST, 10, 60, NOON.plusMillis(1), NOW))
                 .isEqualTo(new DueTimes(List.of(), null, NOON.plusSeconds(3600)));
-    }
-
-    @Test
-    void anExpressionWithoutANextTimeIsAnError() {
-        assertThatIllegalArgumentException().isThrownBy(() -> DueTimes.of(after -> null, SKIP_TO_LATEST, 10, 60, NOON, NOW))
-                .withMessageContaining("no due time after");
     }
 
     /**

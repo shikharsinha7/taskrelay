@@ -11,6 +11,8 @@ import java.util.List;
  * What to do about a schedule that is due: which of its due times run now, which are skipped, and when to look at it again.
  * Arithmetic only. The time comes from the database, through the caller.
  *
+ * <p>There is always a next due time, or {@link Meaning} has thrown an exception.
+ *
  * <p>The work doesn't grow with the outage. Counting what is skipped would, so that stops at {@link #MOST_COUNTED}.
  *
  * @param toRun   oldest first. Never more than {@link #MOST_AT_ONCE}, so that no transaction gets large. If there are more, {@code next}
@@ -92,11 +94,7 @@ record DueTimes(List<Instant> toRun, Skipped skipped, Instant next) {
         }
 
         private Instant after(Instant time) {
-            Instant next = cron.next(time);
-            if (next == null) {
-                throw new IllegalArgumentException("the cron expression has no due time after " + time);
-            }
-            return next;
+            return cron.next(time);
         }
     }
 }

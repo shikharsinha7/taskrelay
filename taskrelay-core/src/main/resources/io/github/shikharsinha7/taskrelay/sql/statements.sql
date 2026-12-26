@@ -345,3 +345,63 @@ UPDATE schedule_runs SET job_id = :job_id WHERE schedule_id = :schedule_id AND s
 -- name: schedule_advance
 -- Part 4: move next_run_at past everything this tick handled.
 UPDATE schedules SET next_run_at = :next_run_at WHERE id = :id;
+
+-- name: clock
+-- The database's time, for whoever may have waited for a lock. now() would be the time at which the transaction began.
+SELECT clock_timestamp() AS now;
+
+-- name: list_schedules
+-- NULL means every schedule.
+SELECT id, name, cron_expr, timezone, queue, job_type, payload, missed_run_policy, catch_up_limit, grace_seconds, enabled, next_run_at,
+       created_at
+FROM schedules
+WHERE :id::bigint IS NULL OR id = :id
+ORDER BY name;
+
+-- name: lock_schedule
+-- For whoever wants to change, trigger or delete it. Waits for a scheduler that is working on it, and until the transaction ends all
+-- schedulers step over it. If somebody else has changed it in the meantime, this is what it has become.
+SELECT id, name, cron_expr, timezone, queue, job_type, payload, missed_run_policy, catch_up_limit, grace_seconds, enabled, next_run_at,
+       created_at
+FROM schedules
+WHERE id = :id
+FOR UPDATE;
+
+-- name: create_schedule
+-- 23505: the name is taken. 23503: there is no such queue.
+INSERT INTO schedules (name, cron_expr, timezone, queue, job_type, payload, missed_run_policy, catch_up_limit, grace_seconds, enabled,
+                       next_run_at)
+VALUES (:name, :cron_expr, :timezone, :queue, :job_type, :payload::jsonb, :missed_run_policy, :catch_up_limit, :grace_seconds, :enabled,
+        :next_run_at)
+RETURNING id;
+
+-- name: change_schedule
+-- All of it, because the caller has locked the row and knows what was there. The same errors as create_schedule.
+UPDATE schedules
+SET name = :name, cron_expr = :cron_expr, timezone = :timezone, queue = :queue, job_type = :job_type, payload = :payload::jsonb,
+    missed_run_policy = :missed_run_policy, catch_up_limit = :catch_up_limit, grace_seconds = :grace_seconds, enabled = :enabled,
+    next_run_at = :next_run_at
+WHERE id = :id;
+
+-- name: list_schedule_runs
+-- The newest due times of a schedule, and what became of them.
+SELECT scheduled_for, outcome, job_id, skipped_to, skipped_count
+FROM schedule_runs
+WHERE schedule_id = :id
+ORDER BY scheduled_for DESC
+LIMIT :limit;
+
+-- name: find_scheduled_job
+-- The job of a due time. No row: it hasn't been recorded. NULL: it has no job, or none any more.
+SELECT job_id FROM schedule_runs WHERE schedule_id = :schedule_id AND scheduled_for = :scheduled_for;
+
+-- name: delete_schedule_runs
+-- The oldest :limit of them. There can be millions, and in one piece that would take longer than a statement may.
+DELETE FROM schedule_runs
+WHERE schedule_id = :id
+  AND scheduled_for <= (SELECT max(scheduled_for) FROM (SELECT scheduled_for FROM schedule_runs WHERE schedule_id = :id
+                                                        ORDER BY scheduled_for LIMIT :limit) AS oldest);
+
+-- name: delete_schedule
+-- Its runs have to be gone. The foreign key of schedule_runs refuses it otherwise.
+DELETE FROM schedules WHERE id = :id;
