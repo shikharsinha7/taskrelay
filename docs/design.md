@@ -165,7 +165,7 @@ plan; the rest came up while writing this document.
 | T-F-16 | A forgotten open transaction stops vacuum from cleaning anything | `idle_in_transaction_session_timeout` ends it | Age of the oldest transaction |
 | T-F-17 | Connection pool too small: heartbeats wait and healthy jobs are reaped | Pool size = handler threads + 4 | Pool pending threads; expired leases without crashes |
 | T-F-18 | PgBouncer in transaction mode | Works by design: no session locks, no `LISTEN`. Not tested | – |
-| T-F-19 | A cron time that daylight saving skips or repeats | A documented rule, from observed behaviour (week 6) | – |
+| T-F-19 | A cron time that daylight saving skips or repeats | It runs whenever the clock on the wall shows that time: not at all on the day it's missing, and twice on the day it comes twice (section 6) | The schedule's `runs` |
 | T-F-20 | Two schedulers reach the same due time | Row locks and the slot's primary key: one fires | `taskrelay_schedule_runs_total` |
 | T-F-21 | Replaying thousands of dead jobs floods what killed them | Bulk replay spreads `run_at` over `spread_seconds` | Claim rate |
 | T-F-22 | No scheduler ran for hours, or for a week | The schedule's missed-run policy decides, once for the whole outage: catch up, only the latest, or only what's still fresh. The work doesn't grow with the outage | `SKIPPED_MISSED` slots |
@@ -325,7 +325,7 @@ A worker that has been idle notices the end of the pause within about a second.
 |---|---|---|
 | `name` | has to be there | Up to 200 characters, and no other schedule may have it |
 | `cron_expr` | has to be there | Six fields, seconds first: `0 30 9 * * MON-FRI`. Also `@hourly`, `@daily` and so on. It's what Spring's `CronExpression` reads, so a crontab line needs a `0` in front |
-| `timezone` | `UTC` | Whose clocks the expression means: `Asia/Kolkata`, `Europe/Berlin` |
+| `timezone` | `UTC` | Whose clocks the expression means: `Asia/Kolkata`, `Europe/Berlin`. Where they change for summer, read about the two days below |
 | `job_type` | has to be there | A handler has to have that name, as for a job |
 | `queue`, `payload` | `default`, `{}` | The same for every job |
 | `missed_run_policy` | `SKIP_TO_LATEST` | What runs after an outage. The other two are `CATCH_UP` and `IGNORE` |
@@ -342,6 +342,27 @@ schedule is behind at that moment, it stays behind, and the new policy decides a
 if a scheduler is just at it, the `PATCH` waits these few milliseconds and then changes what the scheduler leaves
 behind. A scheduler never waits, it steps over the row. That makes switching off exact, unlike the pause of a queue:
 once the answer is there, no due time creates a job any more.
+
+*The two days on which the clocks change.* An expression means what the clock on the wall shows, on those days too. In
+Berlin in 2027:
+
+| `timezone` `Europe/Berlin` | 28 March, 2:00 to 3:00 is missing | 31 October, 2:00 to 3:00 comes twice |
+|---|---|---|
+| `0 30 2 * * *`, daily at half past two | **Doesn't run at all** | **Runs twice**, an hour apart |
+| `0 0 3 * * *`, daily at three | Once | Once |
+| `0 */30 * * * *`, every half hour | 46 times, always 30 minutes apart | 50 times, always 30 minutes apart |
+
+**So for a daily job that has to run once every day, take `UTC`, or an hour that is there once.** In most time zones
+with summer time that's any hour but one and two at night. `Asia/Kolkata` has no summer time, and neither does UTC.
+
+This is what Spring's `CronExpression` does, and TaskRelay leaves it at that. The plan had suggested another rule: a
+time that doesn't exist runs at the next one that does, and one that's there twice runs once. For the job at half past
+two that would be right. For the one every half hour it would be wrong: an hour of October without a run, though an hour
+has passed. To tell the two apart, one has to know whether the hour in the expression is a number or a star, and what to
+do with `0 0 1-4 * * *` or `0 30 */2 * * *`. The library doesn't tell, and a rule that's right for most expressions is
+worse to live with than one that can be said in a sentence. If the second run in October hurts, let the scheduled job be
+a small one that enqueues the real one with the date in its `enqueue_key`. That doesn't bring back the missing one in
+March.
 
 *A trigger* runs the schedule by hand, whether it's switched on or not, and even if its expression makes no sense. Its
 due times stay as they are. The job is recorded for the second it's in, like a due time, and a schedule has one run per

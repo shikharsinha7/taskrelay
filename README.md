@@ -95,6 +95,9 @@ curl -X POST -H "$AUTH" localhost:8080/v1/schedules/1/trigger
 curl -X PATCH -H "$AUTH" -H 'Content-Type: application/json' -d '{"enabled": false}' localhost:8080/v1/schedules/1
 ```
 
+On the two days on which clocks change for summer, a time can be missing or come twice, and then so does the run. A
+daily job that has to run once is best in `UTC` or at another hour than one or two at night.
+
 The second request shows when it runs next and what its last runs were, the third runs it at once, and the fourth
 switches it off. If everything was down when a schedule was due, its `missed_run_policy` decides: only the newest of the
 missed times runs (`SKIP_TO_LATEST`, the default), up to `catch_up_limit` of them do (`CATCH_UP`), or none that is older

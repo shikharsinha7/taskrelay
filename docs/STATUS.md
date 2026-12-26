@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W6.4 (competing schedulers)   Last updated: 2026-12-26
+Project: TaskRelay   Step: W6.5 (daylight saving)   Last updated: 2026-12-26
 
 ## Checkpoint gates
 
@@ -52,8 +52,8 @@ Project: TaskRelay   Step: W6.4 (competing schedulers)   Last updated: 2026-12-2
 | W6.2 | `feat(schedule): cron schedules with slot records and missed-run policies` | done |
 | W6.3 | `feat(api): create, change, trigger and delete schedules` (not in the plan) | done |
 | W6.4 | `test(schedule): three competing schedulers never double-fire a slot` | done |
-| W6.5 | `test(schedule): DST cases with the observed behaviour written down` | next |
-| W7 | metrics and dashboard, `max_runtime`, retention | |
+| W6.5 | `test(schedule): DST cases with the observed behaviour written down` | done |
+| W7 | metrics and dashboard, `max_runtime`, retention | next |
 | W8 | benchmarks, bloat experiment, README and docs; tag `v1.0` | |
 
 ## Checks run
@@ -232,12 +232,20 @@ Project: TaskRelay   Step: W6.4 (competing schedulers)   Last updated: 2026-12-2
 | 2026-12-25 | Build sandbox | W6.4: the same with a run deleted, with a job too many, and with an image that has neither the lock nor the key | red each time. Without both, 12 of 164 seconds had two jobs. With only one of the two missing, clean |
 | 2026-12-25 | Build sandbox | W6.4: `scripts/chaos.sh --keys 50 --schedule` with everything else as it is by default, which is what the nightly run does now | clean. 20 kills hit 72 running jobs, 27 with a key and 9 of the schedule. The schedule had 472 seconds and 472 jobs. 100,472 effects for 100,472 jobs, 439 s from the first claim to the last job. The schedule is older than the first claim, because it exists before the workers have started |
 | 2026-12-25 | Build sandbox | W6.4: `scripts/chaos.sh` without the option, 5,000 jobs and 4 kills | clean, and the summary is as before |
+| 2026-12-25 | Build sandbox | W6.5: Spring 7.1's `CronExpression` in Europe/Berlin on 28 March and 31 October 2027 | `0 30 2 * * *` doesn't run on the first and runs twice on the second. `0 */30 * * * *` runs 46 and 50 times, always 30 minutes apart. The plan had suggested another rule, which would be wrong for the second one. The library's behaviour stays, and the docs say what to do |
+| 2026-12-25 | Build sandbox | W6.5: the scheduler itself over the two days of 2026, day by day, with PostgreSQL's time zone rules as the judge | one run on each day from 28 March to 31 October, except none on 29 March and two on 25 October |
+| 2026-12-26 | Build sandbox | W6.5: `./mvnw verify` in a clean folder with an empty Maven cache | 732 tests green (543 in the core, 189 in the app) in 5 min 50 s |
+| 2026-12-26 | Build sandbox | W6.5: a database of W5.5 with 200 jobs, an old schedule and an old skipped slot, brought up to date by the image of W6.5 | V5 ran, the old slot is a gap of one, the schedule that was three days behind ran once and has one gap, and all jobs are there. A worker of W5.5 also starts on the new database and works |
+| 2026-12-26 | Build sandbox | W6.5: the README's cron commands with `docker compose up`, in order, then its `verify.sql` | all as described, `verify.sql` prints nothing |
+| 2026-12-26 | Build sandbox | W6.5: the new tests of the app and `ScheduleAdminTest` with six busy loops on the two cores | the app's 4 of 4 runs green. `ScheduleAdminTest` 3 of 4: a new test took steps until nothing was due, and under load the next second was due before it had counted to a million. It takes one step now, and 8 of 8 were green |
+| 2026-12-26 | Build sandbox | W6.5: both commands of `ci.yml` again, with all tests of week 6 | 732 tests = 697 in `test` (3 min 47 s) + 35 in `chaos-and-mutants` (2 min 32 s), none in both, none missing |
+| 2026-12-26 | Build sandbox | W6.5: `scripts/chaos.sh --keys 50 --schedule` as the nightly run does it, and the default with 5,000 jobs and 4 kills, both again with the final code | clean, both. 20 kills hit 63 running jobs, 29 with a key and 4 of the schedule. The schedule had 438 seconds and 438 jobs, and there were 100,438 effects for 100,438 jobs |
 
 ## This step
 
-Done:      Three schedulers under each policy give exact numbers and no due time twice, and so does a schedule every second while
-           workers are killed. The nightly run has one from now on.
-Next:      W6.5: daylight saving.
+Done:      Week 6: cron schedules over HTTP, exact with three schedulers and under every policy, one decision after a week of outage,
+           the two days of daylight saving tested and written down, and a chaos run with a schedule every second.
+Next:      W7: metrics and dashboard, `max_runtime`, retention.
 Blocked:   Nothing.
 Not run yet: CI with two jobs, and the nightly run with a schedule, on GitHub.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,

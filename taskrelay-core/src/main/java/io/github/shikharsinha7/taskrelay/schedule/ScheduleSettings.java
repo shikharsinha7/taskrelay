@@ -8,8 +8,9 @@ import io.github.shikharsinha7.taskrelay.JobSpec;
  *
  * @param name            1 to 200 characters. No two schedules have the same
  * @param cronExpr        in the words of the {@link CronParser}. In taskrelay-app: six fields, seconds first, such as {@code 0 30 9 * * MON-FRI}
- * @param timezone        whose clocks the expression means, UTC by default. Where clocks change for summer, an hour is missing on one day and is
- *                        there twice on another, and what that means for a job at that hour is up to the {@link CronParser}
+ * @param timezone        whose clocks the expression means, UTC by default. Where they change for summer, an hour is missing on one day and
+ *                        comes twice on another. What becomes of a job at that hour is up to the {@link CronParser}. In taskrelay-app it
+ *                        doesn't run on the one day and runs twice on the other. For a daily job that has to run once, take UTC or another hour
  * @param queue           "default" by default
  * @param jobType         names the handler that will run the jobs
  * @param payload         JSON for the handler, the same for every job. {@code {}} by default
