@@ -195,6 +195,8 @@ plan; the rest came up while writing this document.
 | T-F-46 | Somebody changes, triggers or deletes a schedule while a scheduler is at it | They wait for the row, a few milliseconds, and then see what the scheduler has left behind. A scheduler never waits, it steps over a locked row | – |
 | T-F-47 | A schedule is switched on again after a month, or gets another expression or time zone | It begins anew: the next run is the first one from now on, and no policy asks about the time in between | – |
 | T-F-48 | A schedule is triggered by hand in the second of a due time, or twice in one second | One run and one job. Whoever triggers second hears `"deduplicated": true` and which job it is | – |
+| T-F-49 | A scheduler dies in the middle of a step, or never hears that its commit has gone through | One transaction: either all of the step has happened or nothing. The next scheduler that looks does it, or finds it done | – |
+| T-F-50 | A scheduler freezes in the middle of a step and wakes up later | Its schedule stands still, and no other. Once PostgreSQL has ended the transaction (`idle_in_transaction_session_timeout`, 60 s in Compose), another scheduler does the step, and the policy decides if the schedule is behind by more than its grace by then. The frozen one finds its transaction gone. Until then, whoever changes, triggers or deletes this schedule over HTTP gets `503 TRY_AGAIN` after five seconds. **PostgreSQL's own default for that timeout is never**, so set it | `v_overdue_schedules` |
 
 ## 6. API
 
@@ -779,8 +781,14 @@ and long everywhere else, so a slow machine can't expire one by accident.
 5. **Concurrency tests.** 20,000 jobs and 16 workers, each job claimed once (W1.3); the order in which one slot and
    twelve workers start jobs of 21 priorities (W5.1); a claim held up in the middle while its queue is paused (W5.1);
    five keys, 300 jobs and 12 workers, with the handlers' own times and the lost races counted (W5.3); a worker that
-   freezes with a keyed job and wakes up while the next one is at work (W5.3); 16 threads enqueuing one key; three
-   competing schedulers under each policy.
+   freezes with a keyed job and wakes up while the next one is at work (W5.3); 16 threads enqueuing one key. And three
+   schedulers that look again and again without a rest, so that all of them want every due time in the moment it comes
+   (`CompetingSchedulersTest`, W6.4). Ten schedules fire every second and are two minutes behind, once with each policy.
+   Afterwards every second from the first to the last is accounted for, once. The same race with a protection taken away
+   shows what each is worth. Without the row lock and without the primary key, one at a time, not one job was too many.
+   Without both, in the build sandbox, some 120 due times got 70 to 232 jobs too many, up to two for each. And a
+   scheduler whose connection is ended before each of the ten things it tells the database in a step: nothing of the
+   step is left, and the next one does it.
 6. **Chaos.** In the build (W4.1): 12 real workers, 3,000 jobs, a 1 s lease; per run of a handler about 2% vanish
    holding the claim, 2% stall past the lease, 5% fail. Once with each kind of handler, then all the queries. The
    transactional and the idempotent handler must be clean; the plain one must be flagged. Five things make the result
@@ -843,8 +851,17 @@ and long everywhere else, so a slow machine can't expire one by accident.
    condition in the claim taken away, one single job in 1,500 overlapped with another of its key. With luck
    such a run is clean. With ten in a row it was 1,101 of 1,500.
 
-   It has been seen going red. With `--handler effect_plain` it has to, because that handler's work isn't protected.
-   `--sabotage` runs any SQL just before the checks, such as deleting one job in 100,000.
+   With `--schedule`, as every night since W6.4, a cron schedule fires every second beside the jobs. The API runs a
+   scheduler as well, and nobody kills it, so with this option it's stopped. Every scheduler there is then sits in a
+   worker that can be killed at any moment. The schedule's jobs work for 0.9 s, so that one of the workers nearly always
+   has one, and the other jobs get a lower priority, or the schedule's would all wait until the end. When the others are
+   done the schedule is switched off. Then every second from its first run to its last has to have one run and one job,
+   and `next_run_at` has to be one second after the last.
+
+   It has been seen going red. Without the schedule's row lock and without the primary key of `schedule_runs`, 12 of 164
+   seconds had two jobs. Schedulers that look once a second don't meet often. Without only one of the two it stayed
+   clean. With `--handler effect_plain` it has to, because that handler's work isn't protected. `--sabotage` runs any
+   SQL just before the checks, such as deleting one job in 100,000.
 7. **Invariant queries** (W3.4). `scripts/verify.sql` is the plan's checked file with four changes. Every row begins
    with the name of its check, so the bare output says what is wrong. A database error ends psql with an error code,
    because otherwise "couldn't look" would read like "found nothing". `v_attempts_consistent` looks at every attempt

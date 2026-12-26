@@ -19,6 +19,16 @@ public final class BrokenSql {
         return new Statements(SqlFile.parse(change(statement, original -> replacement)));
     }
 
+    /** The text of a statement as it is, without its name. */
+    public static String original(String statement) {
+        StringBuilder text = new StringBuilder();
+        change(statement, original -> {
+            text.append(original);
+            return original;
+        });
+        return text.toString();
+    }
+
     /**
      * The whole file with one part of one statement changed. It's changed wherever it occurs in that statement, and it has to
      * occur, so that a mistake which can't be made any more is noticed.

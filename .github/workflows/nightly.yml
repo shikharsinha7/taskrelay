@@ -1,6 +1,7 @@
 name: nightly-chaos
 
-# 100,000 jobs while worker containers are killed at random (scripts/chaos.sh), and every second job has a serialization key.
+# 100,000 jobs while worker containers are killed at random (scripts/chaos.sh). Every second job has a serialization key, and a cron
+# schedule fires every second the whole time.
 # It takes too long for every push, so it runs once a night. Also started by hand with "Run workflow", for example with more
 # kills or with a seed that went wrong.
 on:
@@ -39,7 +40,7 @@ jobs:
           CHAOS_SUMMARY: chaos-summary.txt
         run: |
           read -ra arguments <<<"$ARGUMENTS"
-          ./scripts/chaos.sh --skip-build --keys 50 "${arguments[@]}"
+          ./scripts/chaos.sh --skip-build --keys 50 --schedule "${arguments[@]}"
       - name: Show the summary on the run's page
         if: always()
         run: |

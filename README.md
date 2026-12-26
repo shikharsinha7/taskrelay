@@ -123,6 +123,7 @@ all is over, it counts the jobs, runs the thirteen queries, and ends with exit c
 ./scripts/chaos.sh --jobs 5000 --kills 4                          # a small one
 ./scripts/chaos.sh --jobs 5000 --kills 4 --handler effect_plain   # has to fail: this handler isn't protected
 ./scripts/chaos.sh --keys 50                                      # every second job has one of 50 serialization keys
+./scripts/chaos.sh --schedule                                     # a cron schedule fires every second beside the jobs
 ```
 
 It doesn't touch the database that `docker compose up` uses.

@@ -41,6 +41,20 @@ public final class Hooks {
         };
     }
 
+    /**
+     * The same connection, except that the action runs just before the database hears from it for the n-th time, counted from 1. Every statement
+     * counts, and so does the commit.
+     */
+    public static Connection beforeCall(int number, Connection connection, Callable<?> action) {
+        AtomicInteger calls = new AtomicInteger();
+        return wrap(connection, (method, arguments, call) -> {
+            if ((method.getName().equals("prepareStatement") || method.getName().equals("commit")) && calls.incrementAndGet() == number) {
+                action.call();
+            }
+            return call.call();
+        });
+    }
+
     /** The same connection, except that the action runs after each commit has gone through. If it throws, commit() does. */
     public static Connection afterCommit(Connection connection, Callable<?> action) {
         return wrap(connection, (method, arguments, call) -> {
@@ -50,6 +64,11 @@ public final class Hooks {
             }
             return result;
         });
+    }
+
+    /** The same connection, except that closing it does nothing. For code that opens one for a moment, again and again. */
+    public static Connection withoutClose(Connection connection) {
+        return wrap(connection, (method, arguments, call) -> method.getName().equals("close") ? null : call.call());
     }
 
     /** The same connections, except that somebody counts how often the named statement fails with this SQLSTATE. */

@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W6.3 (schedules over HTTP)   Last updated: 2026-12-26
+Project: TaskRelay   Step: W6.4 (competing schedulers)   Last updated: 2026-12-26
 
 ## Checkpoint gates
 
@@ -51,8 +51,8 @@ Project: TaskRelay   Step: W6.3 (schedules over HTTP)   Last updated: 2026-12-26
 | W6.1 | `ci: run the chaos and mutant tests in a job of their own` (not in the plan) | done |
 | W6.2 | `feat(schedule): cron schedules with slot records and missed-run policies` | done |
 | W6.3 | `feat(api): create, change, trigger and delete schedules` (not in the plan) | done |
-| W6.4 | `test(schedule): three competing schedulers never double-fire a slot` | next |
-| W6.5 | `test(schedule): DST cases with the observed behaviour written down` | |
+| W6.4 | `test(schedule): three competing schedulers never double-fire a slot` | done |
+| W6.5 | `test(schedule): DST cases with the observed behaviour written down` | next |
 | W7 | metrics and dashboard, `max_runtime`, retention | |
 | W8 | benchmarks, bloat experiment, README and docs; tag `v1.0` | |
 
@@ -222,12 +222,23 @@ Project: TaskRelay   Step: W6.3 (schedules over HTTP)   Last updated: 2026-12-26
 | 2026-12-26 | Build sandbox | W6.3: a schedule triggered by hand in the very second it was due, while no scheduler was running, and an outage after that | At first the gap of skipped due times wasn't written down, because its first second was taken. No test had asked; it was found by reading. Now the gap begins with the next due time |
 | 2026-12-25 | Build sandbox | W6.3: a payload of 60 KB without spaces | PostgreSQL stores JSON with a space after each comma, and then it has 90 KB. No job may be that large, so the schedule would have been accepted and never run. It's refused now |
 | 2026-12-25 | Build sandbox | W6.3: deleting a schedule with a month of runs, one per second (2.6 million) | 3.4 s in 26 pieces, the slowest 0.26 s. In one piece it would run into the limit of 5 s per statement after some months |
+| 2026-12-26 | Build sandbox | W6.4: `./mvnw verify` in a clean folder with an empty Maven cache | 720 tests green (543 in the core, 177 in the app) in 5 min 47 s |
+| 2026-12-25 | Build sandbox | W6.4: three schedulers without a rest, ten schedules that fire every second and are two minutes behind, once with each policy | every second accounted for once. Per run, a scheduler began to look 35 to 337 times while another one had a schedule locked, so they really competed |
+| 2026-12-25 | Build sandbox | W6.4: the same race without the row lock, without the primary key, and without both | no job too many, no job too many, and 70 to 232 too many for some 120 due times. So each of the two is enough, and the test would notice if both were gone |
+| 2026-12-25 | Build sandbox | W6.4: a scheduler's connection ended before each of the ten calls of a step, and once after the commit | nothing half done, and the next look does the whole step, or finds it done |
+| 2026-12-26 | Build sandbox | W6.4: a scheduler that freezes in the middle of a step, until PostgreSQL ends its transaction | Its schedule stands still and the other one goes on. Then another scheduler does the step, and the frozen one can't commit any more |
+| 2026-12-25 | Build sandbox | W6.4: the new tests with six busy loops on the two cores | one of the first four runs was red, and the mistake was the test's: it stopped by the clock, and under load the first step came a second later than it thought. It counts steps now, and five more runs were green |
+| 2026-12-25 | Build sandbox | W6.4: `scripts/chaos.sh --schedule` with 5,000 jobs and 4 kills | clean: 143 seconds, 143 jobs |
+| 2026-12-25 | Build sandbox | W6.4: the same with a run deleted, with a job too many, and with an image that has neither the lock nor the key | red each time. Without both, 12 of 164 seconds had two jobs. With only one of the two missing, clean |
+| 2026-12-25 | Build sandbox | W6.4: `scripts/chaos.sh --keys 50 --schedule` with everything else as it is by default, which is what the nightly run does now | clean. 20 kills hit 72 running jobs, 27 with a key and 9 of the schedule. The schedule had 472 seconds and 472 jobs. 100,472 effects for 100,472 jobs, 439 s from the first claim to the last job. The schedule is older than the first claim, because it exists before the workers have started |
+| 2026-12-25 | Build sandbox | W6.4: `scripts/chaos.sh` without the option, 5,000 jobs and 4 kills | clean, and the summary is as before |
 
 ## This step
 
-Done:      Schedules can be created, looked at, changed, triggered and deleted over HTTP and from Java.
-Next:      W6.4: three schedulers at once, one that dies, and the chaos run with a schedule.
+Done:      Three schedulers under each policy give exact numbers and no due time twice, and so does a schedule every second while
+           workers are killed. The nightly run has one from now on.
+Next:      W6.5: daylight saving.
 Blocked:   Nothing.
-Not run yet: CI with two jobs, on GitHub.
+Not run yet: CI with two jobs, and the nightly run with a schedule, on GitHub.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
            concurrency limits per type, LedgerCore's webhooks on TaskRelay).

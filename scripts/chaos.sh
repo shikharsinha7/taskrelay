@@ -10,6 +10,9 @@
 #                                                       has to end red too: runs that SQL just before the checks
 #   ./scripts/chaos.sh --keys 50                        every second job has one of 50 serialization keys. Then it also checks
 #                                                       that no two jobs of one key were worked on at the same time
+#   ./scripts/chaos.sh --schedule                       beside the jobs, a cron schedule fires every second. Only the workers run
+#                                                       schedulers then, and they get killed. It checks that no second is
+#                                                       missing and none has two jobs
 #
 # It has containers and a database of its own (Compose project "taskrelay-chaos"). The database of "docker compose up" isn't
 # touched. After a clean run its own is deleted. After any other it is kept, so that you can look into it, and the next
@@ -20,7 +23,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-JOBS=100000 WORKERS=4 KILLS=20 POISON=5 WORK_MS=20 HANDLER=effect LEASE=10 PATIENCE=180 KEYS=0
+JOBS=100000 WORKERS=4 KILLS=20 POISON=5 WORK_MS=20 HANDLER=effect LEASE=10 PATIENCE=180 KEYS=0 SCHEDULE=no
 SEED=$((RANDOM * 32768 + RANDOM)) SABOTAGE='' FRESH=no BUILD=yes KEEP=no
 readonly PROJECT=taskrelay-chaos SLOTS=5 # SLOTS is the app's default (taskrelay.worker.slots)
 
@@ -32,6 +35,7 @@ while [[ $# -gt 0 ]]; do
     --fresh) FRESH=yes; continue ;;       # delete the database that an earlier run has left behind
     --keep) KEEP=yes; continue ;;         # keep this run's database even if it's clean
     --skip-build) BUILD=no; continue ;;   # the image taskrelay:local is there already
+    --schedule) SCHEDULE=yes; continue ;; # a cron schedule fires every second while the workers are killed
     -h | --help) sed -n '2,/^set -/{/^set -/d;s/^# \{0,1\}//;p}' "$0"; exit 0 ;;
   esac
   [[ $# -gt 0 ]] || cannot_run "unknown option, or one without a value: $option"
@@ -113,9 +117,21 @@ key_of_job=NULL
 # they hardly ever would, and the run would be clean without any protection.
 ((KEYS == 0)) || key_of_job="CASE WHEN n % 2 = 0 THEN 'key-' || n / 20 % $KEYS END"
 sql "UPDATE queues SET lease_seconds = $LEASE WHERE name = 'default'" >/dev/null
-sql "INSERT INTO jobs (queue, type, payload, max_attempts, serialization_key)
-     SELECT 'default', '$HANDLER', jsonb_build_object('n', n, 'work_ms', $WORK_MS), 20, $key_of_job
+# The jobs of the schedule come last in the line, and would all run at the very end. So the others get a lower priority.
+priority=0
+[[ $SCHEDULE == no ]] || priority=-1
+sql "INSERT INTO jobs (queue, type, payload, max_attempts, serialization_key, priority)
+     SELECT 'default', '$HANDLER', jsonb_build_object('n', n, 'work_ms', $WORK_MS), 20, $key_of_job, $priority
      FROM generate_series(1, $JOBS) AS n" >/dev/null
+
+# The API runs a scheduler too, and nobody kills it. So it has to go: then every scheduler there is can die at any moment. The
+# jobs work for most of a second, so that at any time one of the workers has one. And an hour of grace, because every second has to
+# have its job here, even if all workers are gone for a while.
+if [[ $SCHEDULE == yes ]]; then
+  compose stop -t 5 api >/dev/null 2>&1
+  sql "INSERT INTO schedules (name, cron_expr, queue, job_type, payload, grace_seconds, next_run_at)
+       VALUES ('chaos', '* * * * * *', 'default', '$HANDLER', '{\"scheduled\": true, \"work_ms\": 900}', 3600, now())" >/dev/null
+fi
 
 # ---------------------------------------------------------------- 2. kill, replace, repeat, until every job is over
 
@@ -173,18 +189,30 @@ kill_a_busy_one() {
   say "kill $kills of $KILLS: worker $victim, with $hit jobs running. $finished jobs are done"
 }
 
+# Which jobs count in the loop: those of the schedule don't as long as it goes on, or there would always be one left.
+scheduling=$SCHEDULE
+others="WHERE NOT payload ? 'scheduled'"
+[[ $SCHEDULE == yes ]] || others=''
+
 kills=0 seen=0 planted=0 deaths=0 victims='' finished=0 left=$JOBS
 say "starting $WORKERS workers. Seed $SEED"
 SECONDS=0 last_word=0 last_end=0
-while ((left > 0 || planted < POISON)); do
+while ((left > 0 || planted < POISON)) || [[ $scheduling == yes ]]; do
   before=$finished
   fill_up
   read -r finished left < <(sql "SELECT count(*) FILTER (WHERE status NOT IN ('queued', 'running')),
-                                        count(*) FILTER (WHERE status IN ('queued', 'running')) FROM jobs")
+                                        count(*) FILTER (WHERE status IN ('queued', 'running')) FROM jobs $others")
   ((finished == before)) || last_end=$SECONDS
   if ((SECONDS - last_end >= PATIENCE)); then
     say "no job has ended for $PATIENCE s, and $left are still there. Giving up"
     break
+  fi
+  if [[ $scheduling == yes ]] && ((left == 0 && planted == POISON)); then
+    say "all other jobs are done. Switching the schedule off, and waiting for its last ones"
+    sql "UPDATE schedules SET enabled = FALSE" >/dev/null # waits for a scheduler that is at it. After that no job of it comes any more
+    scheduling=no others=''
+    left=1
+    continue
   fi
   if ((planted < POISON && finished >= plant_at[planted])); then
     plant_a_poison_pill
@@ -207,7 +235,9 @@ if [[ -n $SABOTAGE ]]; then
   sql "$SABOTAGE" >/dev/null || cannot_run "that SQL didn't work, so there is nothing to see"
 fi
 
-TOTAL=$((JOBS + POISON))
+RUNS=0 # of the schedule
+[[ $SCHEDULE == no ]] || RUNS=$(sql "SELECT count(*) FROM schedule_runs")
+TOTAL=$((JOBS + POISON + RUNS))
 problems=()
 expect() { # <what it's about> <what it should be> <what it is>
   [[ $2 == "$3" ]] || problems+=("$1: expected $2, got $3")
@@ -215,7 +245,7 @@ expect() { # <what it's about> <what it should be> <what it is>
 expect "kills" "$KILLS" "$kills"
 expect "jobs that aren't over" 0 "$left"
 expect "jobs in the table" "$TOTAL" "$(sql "SELECT count(*) FROM jobs")"
-expect "$HANDLER jobs that succeeded" "$JOBS" "$(sql "SELECT count(*) FROM jobs WHERE type = '$HANDLER' AND status = 'succeeded'")"
+expect "$HANDLER jobs that succeeded" "$((JOBS + RUNS))" "$(sql "SELECT count(*) FROM jobs WHERE type = '$HANDLER' AND status = 'succeeded'")"
 expect "poison pills that are dead after 3 attempts" "$POISON" \
   "$(sql "SELECT count(*) FROM jobs WHERE type = 'poison' AND status = 'dead' AND attempts = 3")"
 expect "dead jobs that aren't poison pills" 0 "$(sql "SELECT count(*) FROM jobs WHERE type <> 'poison' AND status = 'dead'")"
@@ -242,6 +272,25 @@ if ((KEYS > 0)); then
   expect "jobs that were begun while another one of their key was worked on" 0 "$side_by_side"
 fi
 
+# Every second from the first to the last has one row in schedule_runs and one job, so all these numbers are the same. Each kill has
+# ended a scheduler. If one of them had left something half done, a second would be missing or there would be a job without one.
+if [[ $SCHEDULE == yes ]]; then
+  read -r seconds_covered with_a_job different_seconds jobs_of_it ahead < <(sql "
+      SELECT extract(epoch FROM max(scheduled_for) - min(scheduled_for))::bigint + 1,
+             count(DISTINCT job_id) FILTER (WHERE outcome = 'ENQUEUED'), count(DISTINCT scheduled_for),
+             (SELECT count(*) FROM jobs WHERE payload ? 'scheduled'),
+             (SELECT extract(epoch FROM next_run_at) FROM schedules)::bigint - extract(epoch FROM max(scheduled_for))::bigint
+      FROM schedule_runs")
+  expect "seconds from the first run of the schedule to the last" "$RUNS" "$seconds_covered"
+  expect "seconds in which the schedule has run" "$RUNS" "$different_seconds"
+  expect "runs of the schedule that have a job of their own" "$RUNS" "$with_a_job"
+  expect "jobs of the schedule" "$RUNS" "$jobs_of_it"
+  expect "seconds from the last run to the next one" 1 "$ahead"
+  hit_scheduled=$(sql "SELECT count(*) FROM job_attempts a JOIN jobs j ON j.id = a.job_id
+                       WHERE split_part(a.worker_id, ':', 1) IN (''$victims) AND (a.outcome IS NULL OR a.outcome = 'lease_expired')
+                         AND j.payload ? 'scheduled'")
+fi
+
 # Two ways to fail: a row is a broken promise, and an error means that nobody looked.
 if violations=$(docker exec -i "$POSTGRES" psql -U relay_owner -d taskrelay -XAt <scripts/verify.sql 2>&1); then
   verdict="$(grep -c '^-- name: ' scripts/verify.sql) queries, no violation"
@@ -266,10 +315,11 @@ version=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
   echo "Machine:      $(sed -n 's/^model name[^:]*: //p' /proc/cpuinfo 2>/dev/null | head -n 1), $(docker info -f '{{.NCPU}} CPUs, {{.OperatingSystem}}, Docker {{.ServerVersion}}'), $(awk '/^MemTotal/ {printf "%.1f", $2 / 1048576}' /proc/meminfo) GiB of memory"
   echo "Set-up:       $WORKERS workers of $SLOTS threads, lease $LEASE s, $HANDLER jobs that go on for $WORK_MS ms after their INSERT"
   echo "Jobs:         $(sql "SELECT string_agg(n || ' ' || type || ' ' || status, ', ' ORDER BY n DESC)
-                             FROM (SELECT type, status, count(*) AS n FROM jobs GROUP BY 1, 2) AS t"); enqueued $JOBS + $POISON"
+                             FROM (SELECT type, status, count(*) AS n FROM jobs GROUP BY 1, 2) AS t"); enqueued $JOBS + $POISON$([[ $SCHEDULE == no ]] || echo " + $RUNS by the schedule")"
   echo "Kills:        $kills SIGKILLs hit $hit running jobs; $deaths more workers died by themselves, of which the poison pills explain up to $((3 * POISON))"
   [[ $hit == "$seen" ]] || echo "              (right after the kills it was $seen; if that's far off, something is wrong with this script)"
   ((KEYS == 0)) || echo "Keys:         every second job has one of $KEYS serialization keys. $hit_with_key of the jobs hit had one. $side_by_side jobs were begun while another one of their key was worked on"
+  [[ $SCHEDULE == no ]] || echo "Schedule:     every second for $seconds_covered s, $jobs_of_it jobs for $different_seconds different seconds. Each kill ended a scheduler, and $hit_scheduled of the jobs hit were its own"
   echo "Attempts:     $(sql "SELECT string_agg(n || ' ' || outcome, ', ' ORDER BY n DESC)
                              FROM (SELECT coalesce(outcome, 'open') AS outcome, count(*) AS n FROM job_attempts GROUP BY 1) AS t")"
   echo "Effects:      $(sql "SELECT count(*) || ' for ' || count(DISTINCT job_id) || ' different jobs' FROM effects")"
