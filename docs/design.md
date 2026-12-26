@@ -591,6 +591,11 @@ created stay.
 
 Fast to slow. Everything except the `SIGKILL` run and the benchmarks runs on CI at every push.
 
+On CI that's two jobs side by side. `chaos-and-mutants` runs the test classes with one of the JUnit tags `chaos` and
+`mutants`, and `test` runs everything that has neither, and builds the image. Both read the tags from one line in
+`ci.yml`, so a test can't fall between them: if the line or a tag is wrong, `test` runs that class as well. On a laptop
+`./mvnw verify` runs everything.
+
 **Conventions.** Tests run against a real PostgreSQL 16 started by Testcontainers, never H2: this project is about how
 PostgreSQL locks rows, so passing on another database would prove nothing. One container serves the whole run. Each test
 class gets a database of its own, because the invariant queries look at whole tables; within it, each test uses its own

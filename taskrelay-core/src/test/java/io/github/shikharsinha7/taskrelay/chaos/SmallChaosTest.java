@@ -6,6 +6,7 @@ import io.github.shikharsinha7.taskrelay.chaos.ChaosRun.Kind;
 import io.github.shikharsinha7.taskrelay.chaos.ChaosRun.Result;
 import io.github.shikharsinha7.taskrelay.chaos.ChaosRun.WakeUp;
 import io.github.shikharsinha7.taskrelay.chaos.Fate.Odds;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.Timeout;
  * The plan is always the same one, with ten times as many misfortunes, and a stalled worker wakes up only when its job is over.
  * So whether this run sees a mistake depends on the mistake and not on the moment.
  */
+@Tag("chaos")
 @Timeout(120)
 class SmallChaosTest {
 

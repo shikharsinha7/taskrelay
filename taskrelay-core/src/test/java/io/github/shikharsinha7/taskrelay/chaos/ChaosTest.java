@@ -10,6 +10,7 @@ import io.github.shikharsinha7.taskrelay.chaos.Fate.What;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.Timeout;
  * <p>Here the workers share one JVM, and they die where the test wants them to, inside a handler. scripts/chaos.sh kills whole
  * processes, wherever they happen to be.
  */
+@Tag("chaos")
 @Timeout(300)
 class ChaosTest {
 

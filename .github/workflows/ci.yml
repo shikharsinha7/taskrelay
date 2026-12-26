@@ -14,6 +14,13 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
+# Two jobs share the tests, because one after the other they take too long to wait for. These are the JUnit tags of the slow
+# ones: "chaos-and-mutants" runs the tests that match, and "test" runs all the others. The name stands here once, so no test can
+# fall between the two: with a tag that nobody has, or without the tag on a class, "test" runs it. On a laptop a plain
+# ./mvnw verify runs everything.
+env:
+  SLOW: "chaos | mutants"
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -26,15 +33,35 @@ jobs:
           java-version: "25"
           cache: maven
       - name: Build and test (Testcontainers uses the runner's Docker)
-        run: ./mvnw -B -ntp verify
+        run: ./mvnw -B -ntp verify -DexcludedGroups="$SLOW"
       - name: Keep test reports
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: surefire-reports
+          name: surefire-reports-test
           path: "**/target/surefire-reports"
           if-no-files-found: ignore
       # In this job and not in one of its own, because here ~/.m2 already holds Maven and every dependency. On its own the
       # image build downloaded them all again, and it failed whenever Maven Central said 429 (too many requests).
       - name: Build the app image from the Maven files the tests have just used
         run: docker build --build-context "m2=$HOME/.m2" -t taskrelay:ci .
+
+  chaos-and-mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+      - name: Workers that die and freeze, and broken copies of the SQL that the tests have to catch
+        run: ./mvnw -B -ntp verify -Dgroups="$SLOW"
+      - name: Keep test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: surefire-reports-chaos-and-mutants
+          path: "**/target/surefire-reports"
+          if-no-files-found: ignore

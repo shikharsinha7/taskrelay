@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W5.5 (the API ignores nothing)   Last updated: 2026-12-25
+Project: TaskRelay   Step: W6.1 (CI in two jobs)   Last updated: 2026-12-25
 
 ## Checkpoint gates
 
@@ -48,7 +48,11 @@ Project: TaskRelay   Step: W5.5 (the API ignores nothing)   Last updated: 2026-1
 | W5.3 | `test(keys): five keys, twelve workers, no overlapping executions` | done |
 | W5.4 | `fix(keys): a handler that asks right after a freeze is told that its lease is lost` (not in the plan) | done |
 | W5.5 | `fix(api): refuse unknown parameters and unread bodies on every endpoint` (not in the plan) | done |
-| W6 | cron schedules, missed runs, daylight saving | next |
+| W6.1 | `ci: run the chaos and mutant tests in a job of their own` (not in the plan) | done |
+| W6.2 | `feat(schedule): cron schedules with slot records and missed-run policies` | next |
+| W6.3 | `feat(api): create, change, trigger and delete schedules` (not in the plan) | |
+| W6.4 | `test(schedule): three competing schedulers never double-fire a slot` | |
+| W6.5 | `test(schedule): DST cases with the observed behaviour written down` | |
 | W7 | metrics and dashboard, `max_runtime`, retention | |
 | W8 | benchmarks, bloat experiment, README and docs; tag `v1.0` | |
 
@@ -198,13 +202,20 @@ Project: TaskRelay   Step: W5.5 (the API ignores nothing)   Last updated: 2026-1
 | 2026-12-25 | Build sandbox | W5.5: `scripts/chaos.sh` once more, with everything from week 5 in the image and three busy loops on the two cores: 10,000 jobs and 6 kills, without and with `--keys 50` | clean, both |
 | 2026-12-25 | Build sandbox | W5.5: `scripts/chaos.sh --keys 50` with everything else as it is by default, which is what the nightly run does now: 100,000 jobs, 20 kills, 5 poison pills | clean. The kills hit 68 running jobs, 38 of them with a key. 100,000 effects for 100,000 jobs, no two jobs of a key side by side, 404 s |
 | 2026-12-25 | Build sandbox | W5.5: the README's commands against Compose, with pause, resume and `PUT` | as described. After a killed worker all 21 jobs were done, and `verify.sql` found nothing |
+| 2026-12-25 | GitHub Actions | CI runs #24 to #28 (W5.1 to W5.5) | green, 5 min 1 s, 4 min 35 s, 5 min 22 s, 5 min 7 s and 5 min 3 s |
+| 2026-12-25 | GitHub Actions | nightly-chaos #2, the first one that the schedule has started | green, 4 min 21 s, still without keys |
+| 2026-12-25 | GitHub Actions | nightly-chaos #3, started by hand after W5.5 | green, 5 min 7 s, the first one with `--keys 50` |
+| 2026-12-25 | GitHub | W5.1 to W5.5 pushed; each commit compared with its snapshot | identical |
+| 2026-12-25 | Build sandbox | Before W6.1: what is there already for cron, looked up in the code | The tables `schedules` and `schedule_runs`, four statements with their tests (`schedule_due`, `schedule_run_record`, `schedule_run_link`, `schedule_advance`), the query `v_schedule_runs_linked` and the pool's fourth extra connection. Missing: everything in Java, the cron arithmetic, and statements to create, change and delete a schedule. The plan's three steps are replaced by those in the table above |
+| 2026-12-25 | Build sandbox | W6.1: a plain `./mvnw verify`, and the two commands of `ci.yml`, each in a clean folder with an empty Maven cache | 577 tests (438 in the core, 139 in the app) = 542 in `test` + 35 in `chaos-and-mutants`. The names of the tests, compared one by one: none is in both jobs, none is missing. 5 min 7 s for all of them together, 3 min 18 s and 2 min 28 s for the two |
+| 2026-12-25 | Build sandbox | W6.1: a tag that no class has, as if somebody had mistyped the line in `ci.yml` | `test` runs the slow tests as well, so none is lost |
+| 2026-12-25 | Build sandbox | W6.1: the image built from the Maven files that `test` has downloaded | nothing downloaded again. Both jobs leave the same 556 files in `~/.m2`, so it doesn't matter which of them fills the cache |
 
 ## This step
 
-Done:      Week 5: pause and resume over HTTP with the guarantee written down, the priority question closed with numbers, five
-           keys on twelve workers without an overlap, and chaos runs with keyed jobs in them.
-Next:      W6: cron schedules, missed runs, daylight saving.
+Done:      CI has two jobs side by side. The slow tests have one of their own, and together they run exactly what one job ran.
+Next:      W6.2: the scheduler.
 Blocked:   Nothing.
-Not run yet: CI for week 5, and the nightly run with keys.
+Not run yet: CI with two jobs, on GitHub.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
            concurrency limits per type, LedgerCore's webhooks on TaskRelay).
