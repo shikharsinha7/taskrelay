@@ -319,6 +319,132 @@ class JobRunnerTest {
         assertThat(queue.status(id)).isEqualTo("succeeded");
     }
 
+    // ---- when the handler has run for longer than it may, which is five minutes here. The lease is an hour
+
+    /** It stops when it's interrupted, so its lease is still good. The failure is written down at once, and nobody waits for the reaper. */
+    @Test
+    void aHandlerThatStopsAtItsLimitHasFailedAndTheJobSaysWhy() throws SQLException {
+        queue.setLeaseSeconds(3600);
+        long id = queue.enqueue();
+
+        runTransactional(pool, (job, transaction) -> {
+            insertEffect(transaction, id);
+            passTheLimit();
+            Thread.sleep(3000);
+        });
+
+        Row job = queue.job(id);
+        assertThat(job.text("status")).isEqualTo("queued");
+        assertThat(job.number("attempts")).as("it counts, or it would hang for ever").isEqualTo(1);
+        assertThat(job.text("last_error"))
+                .startsWith("it ran for longer than its limit of 300 s; the handler ended with java.lang.InterruptedException");
+        assertThat(outcomes(id)).containsExactly("failed");
+        assertThat(effects(id)).isZero();
+    }
+
+    /** Whoever returns says that the work is done, as after an interrupt for a shutdown. Doing it again would help nobody. */
+    @Test
+    void aHandlerThatReturnsAfterItsLimitHasDoneItsJob() throws SQLException {
+        queue.setLeaseSeconds(3600);
+        long id = queue.enqueue();
+
+        runTransactional(pool, (job, transaction) -> {
+            passTheLimit();
+            heartbeater.beat(); // notes it in the history
+            assertThat(queue.attempts(id).getFirst().text("error")).contains("limit of 300 s");
+            insertEffect(transaction, id);
+        });
+
+        assertThat(queue.status(id)).isEqualTo("succeeded");
+        assertThat(effects(id)).isEqualTo(1);
+        assertThat(outcomes(id)).containsExactly("succeeded");
+        assertThat(queue.attempts(id).getFirst().get("error")).as("the note is gone").isNull();
+    }
+
+    /** It doesn't stop. The lease ends, because nobody renews it, and the reaper takes the job back with the real reason. */
+    @Test
+    void ifTheHandlerDoesNotStopTheJobIsTakenBackAndStillSaysWhy() throws SQLException {
+        queue.setLeaseSeconds(3600);
+        long id = queue.enqueue();
+        List<String> seen = new ArrayList<>();
+
+        runTransactional(pool, (job, transaction) -> {
+            insertEffect(transaction, id);
+            Instant lease = queue.job(id).time("lease_until");
+            passTheLimit();
+            heartbeater.beat();
+            skipped.addAndGet(Duration.ofMinutes(30).toNanos());
+            heartbeater.beat();
+            assertThat(queue.job(id).time("lease_until")).as("not renewed any more").isEqualTo(lease);
+            queue.expireLease(id);
+            queue.sql("reap").set("limit", 10).list(row -> row.getLong("id"));
+            seen.add(queue.job(id).text("last_error"));
+        });
+
+        assertThat(seen).containsExactly("it ran for longer than its limit of 300 s and didn't end when it was interrupted");
+        assertThat(queue.status(id)).isEqualTo("queued");
+        assertThat(effects(id)).isZero();
+        assertThat(outcomes(id)).containsExactly("fenced");
+        assertThat(queue.attempts(id).getFirst().text("error"))
+                .isEqualTo("it ran for longer than its limit of 300 s, and came back after losing its lease");
+    }
+
+    /** The limit passes between the end of the handler and its completion, and the thread that looks for that looks just then. */
+    @Test
+    void theLimitDoesNotCountForTheCompletion() throws SQLException {
+        queue.setLeaseSeconds(3600);
+        for (String kind : List.of("plain", "transactional")) {
+            long id = queue.enqueue();
+            AtomicBoolean interrupted = new AtomicBoolean();
+            DataSource slow = connections(real -> Hooks.before("complete", real, () -> {
+                passTheLimit();
+                interrupted.set(Thread.currentThread().isInterrupted());
+                return null;
+            }));
+
+            if (kind.equals("plain")) {
+                runPlain(slow, job -> { });
+            } else {
+                runTransactional(slow, (job, transaction) -> insertEffect(transaction, id));
+            }
+
+            assertThat(interrupted).isFalse();
+            assertThat(queue.status(id)).isEqualTo("succeeded");
+            assertThat(outcomes(id)).containsExactly("succeeded");
+        }
+    }
+
+    /** A moment later the connection is back in the pool, and somebody else's. */
+    @Test
+    void onceTheHandlerHasEndedNobodyClosesItsConnection() throws SQLException {
+        queue.setLeaseSeconds(3600);
+        long id = queue.enqueue();
+        AtomicInteger looks = new AtomicInteger();
+        AtomicBoolean closed = new AtomicBoolean();
+        DataSource watched = connections(real ->
+                Hooks.beforeMethod("rollback", Hooks.beforeMethod("abort", real, () -> closed.getAndSet(true)), () -> {
+                    skipped.addAndGet(Duration.ofSeconds(3).toNanos());
+                    heartbeater.watch();
+                    return looks.incrementAndGet();
+                }));
+
+        runTransactional(watched, (job, transaction) -> {
+            passTheLimit();
+            Thread.sleep(3000);
+        });
+
+        assertThat(looks).hasPositiveValue();
+        assertThat(closed).isFalse();
+        assertThat(queue.status(id)).isEqualTo("queued");
+        assertThat(outcomes(id)).containsExactly("failed");
+    }
+
+    /** Five minutes and then some, and the thread that watches the time looks. */
+    private void passTheLimit() {
+        skipped.addAndGet(Duration.ofMinutes(5).toNanos());
+        heartbeater.watch();
+    }
+
     // ---- when the worker is closing. A handler here interrupts itself through the runner, which is as good as another thread
 
     @Test
@@ -605,7 +731,7 @@ class JobRunnerTest {
 
     private JobRunner runner(QueueDatabase queueDatabase, Map<String, JobHandler> plain,
             Map<String, TransactionalJobHandler> transactional) {
-        return new JobRunner(queueDatabase, heartbeater, plain, transactional);
+        return new JobRunner(queueDatabase, heartbeater, plain, transactional, Map.of("test", Duration.ofMinutes(5)));
     }
 
     private ClaimedJob claim() throws SQLException {

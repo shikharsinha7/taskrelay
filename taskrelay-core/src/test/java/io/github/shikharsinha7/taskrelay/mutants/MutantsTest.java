@@ -83,7 +83,7 @@ class MutantsTest {
             missed(M4, ZOMBIE),
             missed(M4, CHAOS),
 
-            caught(M5, STATEMENTS, "ReapStatementTest.aJobThatKillsEveryWorkerRunsOutOfAttemptsAndDies", "1 dead"),
+            caught(M5, STATEMENTS, "ReapStatementTest.aJobThatKillsEveryWorkerRunsOutOfAttemptsAndDies", " dead\"]"),
             caught(M5, POISON, "PoisonPillTest.aJobThatKillsItsWorkerEveryTimeEndsDeadAndCanBeReplayedOnceItIsFixed",
                     "expected: \"dead\""),
             missed(M5, CHAOS),

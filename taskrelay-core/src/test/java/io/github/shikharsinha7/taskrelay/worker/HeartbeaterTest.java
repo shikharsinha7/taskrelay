@@ -280,7 +280,7 @@ class HeartbeaterTest {
     private RunningJob claim() throws SQLException {
         queue.enqueue();
         return new RunningJob(new Claimer(new QueueDatabase(database.dataSource()), "worker-1", List.of(queue.name()))
-                .claim(1).getFirst(), this::now);
+                .claim(1).getFirst(), null, this::now);
     }
 
     private Instant leaseUntil(RunningJob job) throws SQLException {

@@ -15,12 +15,17 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.sql.Connection;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.health.actuate.endpoint.HealthEndpoint;
+import org.springframework.boot.health.actuate.endpoint.IndicatedHealthDescriptor;
+import org.springframework.boot.health.contributor.Status;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
@@ -91,17 +96,42 @@ class QueueConfigurationTest {
         }
     }
 
-    /** scripts/verify.sql is meant for a database that this app has worked on, with all of its handlers. */
+    /**
+     * With every slot lost the process answers and does nothing. Compose and Kubernetes ask /actuator/health, so that's where it has to show. That a
+     * worker counts the slots it has lost is tested in the core.
+     */
+    @Test
+    void aWorkerWithoutAWorkingSlotIsNotHealthy() {
+        assertThat(WorkerHealth.of(5, 0).getStatus()).isEqualTo(Status.UP);
+        assertThat(WorkerHealth.of(5, 4).getStatus()).isEqualTo(Status.UP);
+        assertThat(WorkerHealth.of(5, 5).getStatus()).isEqualTo(Status.DOWN);
+
+        try (ConfigurableApplicationContext worker = start("--taskrelay.worker.enabled=true")) {
+            assertThat(((IndicatedHealthDescriptor) worker.getBean(HealthEndpoint.class).healthForPath("worker")).getDetails())
+                    .containsExactlyInAnyOrderEntriesOf(Map.of("slots", 5, "stuck", 0));
+        }
+        try (ConfigurableApplicationContext api = start()) {
+            assertThat(api.getBean(HealthEndpoint.class).healthForPath("worker")).isNull();
+        }
+    }
+
+    /**
+     * scripts/verify.sql is meant for a database that this app has worked on, with all of its handlers. Two of the jobs hang at first, one in Java
+     * and one in SQL, and are ended by their limit.
+     */
     @Test
     void afterOneJobOfEveryKindTheInvariantsHold() throws Exception {
         try (ConfigurableApplicationContext app = start("--taskrelay.worker.enabled=true")) {
             JobClient client = new JobClient(database.dataSource());
-            for (String type : List.of("effect", "effect_plain", "effect_idempotent", "effect_slow")) {
+            for (String type : List.of("effect", "effect_plain", "effect_idempotent", "effect_slow", "effect_hangs")) {
                 client.enqueue(JobSpec.of(type).build());
             }
-            await().untilAsserted(() -> assertThat(jdbc.sql("SELECT count(*) FROM jobs WHERE status = 'succeeded'")
-                    .query(Long.class).single()).isEqualTo(4));
+            client.enqueue(JobSpec.of("effect_hangs").payload("{\"how\": \"sql\"}").build());
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(jdbc.sql("SELECT count(*) FROM jobs WHERE status = 'succeeded'")
+                    .query(Long.class).single()).isEqualTo(6));
         }
+        assertThat(jdbc.sql("SELECT error FROM job_attempts WHERE outcome = 'failed'").query(String.class).list())
+                .hasSize(2).allMatch(error -> error.startsWith("it ran for longer than its limit of 5 s"));
 
         try (Connection connection = database.connect()) {
             assertThat(InvariantChecks.violations(connection)).isEmpty();

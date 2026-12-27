@@ -1,6 +1,7 @@
 package io.github.shikharsinha7.taskrelay.statements;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
 import io.github.shikharsinha7.taskrelay.support.Row;
 import io.github.shikharsinha7.taskrelay.support.TestDatabase;
@@ -56,6 +57,67 @@ class ReapStatementTest {
                 .isBetween(Duration.ofSeconds(1), Duration.ofSeconds(2));
         assertThat(queue.attempts(id).getFirst().text("outcome")).isEqualTo("lease_expired");
         assertThat(queue.attempts(id).getFirst().time("finished_at")).isNotNull();
+    }
+
+    /** The worker is alive, and has written into its attempt why it lets the lease end. "Presumed dead" would be a wrong trail. */
+    @Test
+    void whatTheWorkerHasNotedAboutItsAttemptIsWhatTheJobSays() throws SQLException {
+        long id = queue.enqueue(Map.of("max_attempts", 2));
+        note(queue.claimOne("w1"), "x".repeat(600));
+        assertThat(queue.status(id)).as("a note changes nothing about the job").isEqualTo("running");
+        queue.expireLease(id);
+        long other = queue.enqueue();
+        queue.claimOne("killed");
+        queue.expireLease(other);
+
+        assertThat(reap(100)).containsExactlyInAnyOrder(id + " queued", other + " queued");
+
+        assertThat(queue.job(other).text("last_error")).as("the note is about one job").contains("worker killed presumed dead");
+        assertThat(queue.job(id).text("last_error")).isEqualTo("x".repeat(500));
+        assertThat(queue.attempts(id).getFirst().text("error")).isEqualTo("x".repeat(500));
+        assertThat(queue.attempts(id).getFirst().text("outcome")).isEqualTo("lease_expired");
+
+        queue.makeReady(id);
+        queue.claimOne("w2");
+        queue.expireLease(id);
+        assertThat(reap(100)).containsExactly(id + " dead");
+        assertThat(queue.job(id).text("last_error")).as("the note was about the first attempt").contains("worker w2 presumed dead");
+    }
+
+    @Test
+    void onlyTheOwnerOfAnOpenAttemptCanNoteSomething() throws SQLException {
+        long id = queue.enqueue();
+        Claim first = queue.claimOne("w1");
+        queue.expireLease(id);
+        reap(100);
+        queue.makeReady(id);
+        Claim second = queue.claimOne("w2");
+
+        assertThat(note(first, "too late")).isZero();
+
+        assertThat(queue.attempts(id)).extracting(attempt -> attempt.text("error")).containsOnlyNulls();
+        queue.complete(second);
+        assertThat(note(second, "too late")).isZero();
+    }
+
+    /** The thread that writes it also sends the heartbeats of all other jobs. */
+    @Test
+    void aNoteDoesNotWaitForALock() throws SQLException {
+        long id = queue.enqueue();
+        Claim claim = queue.claimOne("w");
+        try (Connection other = queue.connect()) {
+            other.setAutoCommit(false);
+            TestQueue.execute(other, "UPDATE job_attempts SET error = 'x' WHERE job_id = ?", id);
+            queue.execute("SET lock_timeout = '2s'");
+
+            assertThatExceptionOfType(SQLException.class).isThrownBy(() -> note(claim, "y"))
+                    .satisfies(e -> assertThat(e.getMessage()).contains("could not obtain lock")); // and not "canceling statement due to lock timeout"
+            other.rollback();
+        }
+    }
+
+    private int note(Claim claim, String error) throws SQLException {
+        return queue.sql("note_attempt").set("id", claim.id()).set("lease_token", claim.token()).set("error", error).update();
     }
 
     @Test

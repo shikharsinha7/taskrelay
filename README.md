@@ -104,6 +104,18 @@ missed times runs (`SKIP_TO_LATEST`, the default), up to `catch_up_limit` of the
 than `grace_seconds` (`IGNORE`). After a week without a scheduler that's still one decision and not one per second. The
 details are in [docs/design.md](docs/design.md), sections 6 and 7.
 
+A handler that hangs is ended if it was registered with a time limit. `effect_hangs` has one of five seconds, and hangs
+at its first attempt:
+
+```
+curl -H "$AUTH" -H 'Content-Type: application/json' -d '{"type": "effect_hangs"}' localhost:8080/v1/jobs
+```
+
+Seconds later the job has succeeded at its second attempt, and the first one says that it ran for longer than its limit.
+With `"payload": {"how": "sql"}` it hangs inside PostgreSQL, and that ends too. With `{"how": "stubborn"}` it ignores
+every interrupt. Java can't end a thread, so that costs the worker one of its five slots until it's restarted, and the
+job is done by somebody else.
+
 A worker that is stopped properly loses no time. `docker stop taskrelay-worker-2` gives its jobs 20 seconds to finish,
 and puts those that don't back into the queue at once, without counting the attempt.
 

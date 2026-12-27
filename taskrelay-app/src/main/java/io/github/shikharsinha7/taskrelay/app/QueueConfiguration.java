@@ -47,6 +47,13 @@ class QueueConfiguration {
                 .start();
     }
 
+    /** "worker" in /actuator/health. */
+    @Bean
+    @ConditionalOnBooleanProperty("taskrelay.worker.enabled")
+    WorkerHealth workerHealthIndicator(Worker worker) {
+        return new WorkerHealth(worker);
+    }
+
     @Bean
     @DependsOnDatabaseInitialization
     @ConditionalOnBooleanProperty(name = "taskrelay.worker.enabled", havingValue = false)

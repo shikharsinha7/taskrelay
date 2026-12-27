@@ -12,9 +12,13 @@ package io.github.shikharsinha7.taskrelay;
  * <p>One instance serves all threads. Returning means success. Anything thrown means failure: the job is tried again later,
  * unless it is a {@link PermanentFailure} or was the last attempt.
  *
- * <p>The thread may be interrupted: when the worker has lost the job, and when the worker is closing and the handler has taken
- * too long. Let the {@link InterruptedException} out in both cases. A handler that catches it and returns says that its work
- * is done, and the job won't run again.
+ * <p>The thread may be interrupted: when the worker has lost the job, when the worker is closing and the handler has taken
+ * too long, and when the handler has run for longer than the limit it was registered with. Let the {@link InterruptedException} out in all three
+ * cases. A handler that catches it and returns says that its work is done, and the job won't run again. One that catches it and goes on can't be
+ * ended by anybody, and its worker has one slot less until it ends by itself.
+ *
+ * <p>Not everything that waits can be interrupted. Reading from a socket can't, and that is what a JDBC driver or an HTTP client may be doing. Give
+ * those a timeout of their own.
  */
 @FunctionalInterface
 public interface JobHandler {

@@ -8,6 +8,7 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import javax.sql.DataSource;
 import org.postgresql.ds.PGSimpleDataSource;
 
@@ -55,6 +56,16 @@ public final class Hooks {
         });
     }
 
+    /** The same connection, except that the action runs just before each call of this method, "rollback" for example. */
+    public static Connection beforeMethod(String name, Connection connection, Callable<?> action) {
+        return wrap(connection, (method, arguments, call) -> {
+            if (method.getName().equals(name)) {
+                action.call();
+            }
+            return call.call();
+        });
+    }
+
     /** The same connection, except that the action runs after each commit has gone through. If it throws, commit() does. */
     public static Connection afterCommit(Connection connection, Callable<?> action) {
         return wrap(connection, (method, arguments, call) -> {
@@ -64,6 +75,20 @@ public final class Hooks {
             }
             return result;
         });
+    }
+
+    /**
+     * The same connections, except that abort() does nothing as long as this is true. A worker closes the connection of a handler that goes on after its lease
+     * is lost, but not if its process is frozen, and these tests freeze only the handler and the network.
+     */
+    public static DataSource withoutAbortWhile(BooleanSupplier frozen, DataSource connections) {
+        return new PGSimpleDataSource() {
+            @Override
+            public Connection getConnection() throws SQLException {
+                return wrap(connections.getConnection(), (method, arguments, call) ->
+                        method.getName().equals("abort") && frozen.getAsBoolean() ? null : call.call());
+            }
+        };
     }
 
     /** The same connection, except that closing it does nothing. For code that opens one for a moment, again and again. */

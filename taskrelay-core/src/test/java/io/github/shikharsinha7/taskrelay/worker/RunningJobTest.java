@@ -5,7 +5,12 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
 import io.github.shikharsinha7.taskrelay.LeaseLostException;
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
@@ -189,13 +194,187 @@ class RunningJobTest {
         assertThat(jobs).allMatch(RunningJob::isLeaseLost);
     }
 
+    // ---- the third reason for an interrupt: the handler has run for longer than it may
+
+    @Test
+    void theLimitCountsFromTheStartOfTheHandlerAndIncludesItsLastMoment() {
+        RunningJob limited = limited(5);
+        for (long time : new long[] {-1000 * SECOND, 0, 1000 * SECOND, SENT + 20 * SECOND}) { // it has to wait for a connection
+            now = time;
+            assertThat(limited.stopIfOverLimit()).as("not started").isEmpty();
+        }
+        limited.handlerStarts(null);
+
+        now = SENT + 25 * SECOND - 1;
+        assertThat(limited.stopIfOverLimit()).isEmpty();
+        assertThat(Thread.currentThread().isInterrupted()).isFalse();
+
+        now = SENT + 25 * SECOND;
+        Exception place = limited.stopIfOverLimit().orElseThrow();
+
+        assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        assertThat(limited.failsBecause()).isEqualTo("it ran for longer than its limit of 5 s");
+        assertThat(place.getStackTrace()).as("where it was").anyMatch(line -> line.getMethodName().startsWith("theLimitCounts"));
+        assertThat(limited.stopIfOverLimit()).as("once").isEmpty();
+    }
+
+    @Test
+    void withoutALimitAHandlerMayRunForEver() {
+        job.handlerStarts(null);
+        now = SENT + 1_000_000 * SECOND;
+
+        assertThat(job.stopIfOverLimit()).isEmpty();
+    }
+
+    /** It isn't lost: if the handler ends now, its result counts. But nobody renews it any more, so it ends, and then the handler is told. */
+    @Test
+    void atTheLimitTheLeaseIsStillOursAndIsLeftToEnd() {
+        RunningJob limited = overLimit();
+
+        assertThat(limited.isLeaseLost()).isFalse();
+        assertThatCode(limited::throwIfLeaseLost).doesNotThrowAnyException();
+        assertThat(limited.isBeatDue(now)).as("to note it in the history, at once").isTrue();
+        limited.overLimitIsNoted();
+        assertThat(limited.isBeatDue(SENT + 29 * SECOND)).as("and then no more").isFalse();
+
+        now = SENT + 30 * SECOND;
+        assertThat(limited.isLeaseLost()).isTrue();
+        assertThat(limited.lostBecause()).isEqualTo("it ran for longer than its limit of 5 s, so its lease was not renewed any more");
+        assertThat(limited.failsBecause()).as("still the first reason").isEqualTo("it ran for longer than its limit of 5 s");
+    }
+
+    /** The completion is on its way. It may take its time, for example because the database is slow. */
+    @Test
+    void aHandlerThatHasEndedIsNeverOverItsLimit() {
+        RunningJob limited = limited(5);
+        limited.handlerStarts(null);
+        limited.handlerEnded();
+
+        now = SENT + 25 * SECOND;
+
+        assertThat(limited.stopIfOverLimit()).isEmpty();
+        assertThat(limited.isOverLimit()).isFalse();
+        assertThat(Thread.currentThread().isInterrupted()).isFalse();
+    }
+
+    /** The limit, a shutdown and a lost lease can come together. What came first is why the handler ends. */
+    @Test
+    void theFirstReasonForAnInterruptCounts() {
+        RunningJob limitFirst = overLimit();
+        limitFirst.stop();
+        assertThat(limitFirst.wasStopped()).as("so its job is a failure and isn't given back").isFalse();
+        assertThat(limitFirst.failsBecause()).contains("limit");
+
+        RunningJob shutdownFirst = limited(5);
+        shutdownFirst.handlerStarts(null);
+        shutdownFirst.stop();
+        now += 5 * SECOND;
+        assertThat(shutdownFirst.stopIfOverLimit()).isEmpty();
+        assertThat(shutdownFirst.wasStopped()).isTrue();
+        assertThat(shutdownFirst.failsBecause()).isNull();
+        assertThat(shutdownFirst.isBeatDue(SENT + 10 * SECOND)).as("and its lease is kept, as in any shutdown").isTrue();
+
+        RunningJob lostFirst = limited(5);
+        lostFirst.handlerStarts(null);
+        lostFirst.loseLease("planted");
+        now += 5 * SECOND;
+        assertThat(lostFirst.stopIfOverLimit()).isEmpty();
+        assertThat(lostFirst.failsBecause()).isEqualTo("planted");
+    }
+
+    /** Whatever the interrupt was for. The JDBC driver doesn't react to one, but it does to a closed connection. */
+    @Test
+    void aTransactionalHandlerThatGoesOnLosesItsConnectionAfterTwoSeconds() throws SQLException {
+        List<String> closed = new ArrayList<>();
+        RunningJob lost = limited(5);
+        lost.handlerStarts(connection("lost", closed));
+        lost.loseLease("planted");
+        RunningJob stopped = limited(5);
+        stopped.handlerStarts(connection("stopped", closed));
+        stopped.stop();
+        RunningJob fine = runningJob(30);
+        fine.handlerStarts(connection("fine", closed));
+        RunningJob ended = limited(5);
+        ended.handlerStarts(connection("ended", closed));
+        ended.stop();
+        ended.handlerEnded();
+        RunningJob plain = limited(5);
+        plain.handlerStarts(null);
+        plain.stop();
+
+        now += 2 * SECOND - 1;
+        for (RunningJob each : List.of(lost, stopped, fine, ended, plain)) {
+            assertThat(each.disconnectIfItGoesOn()).isFalse();
+        }
+        now += 1;
+        assertThat(lost.disconnectIfItGoesOn()).isTrue();
+        assertThat(stopped.disconnectIfItGoesOn()).isTrue();
+        for (RunningJob each : List.of(lost, stopped, fine, ended, plain)) {
+            assertThat(each.disconnectIfItGoesOn()).as("not again, and nobody else").isFalse();
+        }
+        assertThat(closed).containsExactly("lost", "stopped");
+    }
+
+    @Test
+    void aHandlerThatIsStillThereFiveSecondsAfterItsInterruptIsStuckUntilItEnds() {
+        RunningJob limited = overLimit();
+        now += 5 * SECOND - 1;
+        assertThat(limited.isStuck()).isFalse();
+        assertThat(limited.noticeIfStuck()).isEmpty();
+        limited.loseLease("planted"); // a second interrupt doesn't start the clock again
+
+        now += 1;
+        assertThat(limited.isStuck()).isTrue();
+        assertThat(limited.noticeIfStuck()).isPresent();
+        assertThat(limited.noticeIfStuck()).as("once").isEmpty();
+
+        limited.handlerEnded();
+        assertThat(limited.isStuck()).isFalse();
+        assertThat(limited.wasStuck()).isTrue();
+
+        RunningJob closing = limited(5);
+        closing.handlerStarts(null);
+        closing.stop();
+        now += 5 * SECOND;
+        assertThat(closing.isStuck()).as("a worker that is closing needs no slots").isFalse();
+    }
+
+    private RunningJob limited(int seconds) {
+        now = SENT;
+        Thread.interrupted();
+        return runningJob(30, Duration.ofSeconds(seconds));
+    }
+
+    /** Its limit of 5 s has just passed. */
+    private RunningJob overLimit() {
+        RunningJob limited = limited(5);
+        limited.handlerStarts(null);
+        now = SENT + 5 * SECOND;
+        assertThat(limited.stopIfOverLimit()).isPresent();
+        return limited;
+    }
+
+    /** It can only be aborted, and writes its name into the list when it is. */
+    private static Connection connection(String name, List<String> closed) {
+        return (Connection) Proxy.newProxyInstance(RunningJobTest.class.getClassLoader(), new Class<?>[] {Connection.class},
+                (proxy, method, arguments) -> {
+                    assertThat(method.getName()).isEqualTo("abort");
+                    closed.add(name);
+                    return null;
+                });
+    }
+
     private boolean givenUpAt(long time) {
         now = time;
         return job.giveUpIfOverdue();
     }
 
     private RunningJob runningJob(int leaseSeconds) {
+        return runningJob(leaseSeconds, null);
+    }
+
+    private RunningJob runningJob(int leaseSeconds, Duration maxRuntime) {
         return new RunningJob(new ClaimedJob(7, "default", "test", "{}", 1, 20, UUID.randomUUID(),
-                Duration.ofSeconds(leaseSeconds), SENT), () -> now);
+                Duration.ofSeconds(leaseSeconds), SENT), maxRuntime, () -> now);
     }
 }

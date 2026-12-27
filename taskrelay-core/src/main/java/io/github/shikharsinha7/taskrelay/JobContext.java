@@ -24,8 +24,9 @@ public interface JobContext {
      * now. If the whole machine was suspended, its clock stood still too, and only the next heartbeat finds out. And whatever the
      * answer is, the next freeze can come right after it.
      *
-     * <p>A handler is also interrupted when its worker is closing and it has taken too long. Then the job is still its own, and
-     * this stays false. {@code Thread.currentThread().isInterrupted()} is true in both cases.
+     * <p>A handler is also interrupted when its worker is closing, and when it has run for longer than the limit it was registered with. Then the
+     * job is still its own, and this stays false, at the limit until the lease ends. {@code Thread.currentThread().isInterrupted()} is true in all
+     * three cases, so a handler that never blocks should ask that as well.
      */
     boolean isLeaseLost();
 

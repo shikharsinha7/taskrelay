@@ -8,6 +8,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import io.github.shikharsinha7.taskrelay.JobContext;
 import io.github.shikharsinha7.taskrelay.TransactionalJobHandler;
 import io.github.shikharsinha7.taskrelay.support.Cable;
+import io.github.shikharsinha7.taskrelay.support.Hooks;
 import io.github.shikharsinha7.taskrelay.support.Row;
 import io.github.shikharsinha7.taskrelay.support.TestDatabase;
 import io.github.shikharsinha7.taskrelay.support.TestQueue;
@@ -18,6 +19,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.AutoClose;
 import org.junit.jupiter.api.BeforeAll;
@@ -58,8 +60,8 @@ class ZombieWorkerTest {
     void twoPools() throws Exception {
         queue = TestQueue.create(database, 20, 1); // a lease of one second
         cable = Cable.to(database);
-        zombiesPool = pool(cable.database());
-        healthyPool = pool(database);
+        zombiesPool = pool(Hooks.withoutAbortWhile(() -> true, cable.database().dataSource()));
+        healthyPool = pool(database.dataSource());
     }
 
     @AfterEach
@@ -193,9 +195,9 @@ class ZombieWorkerTest {
     }
 
     /** A connection each for the slot, the poller, the heartbeater and the reaper. */
-    private static HikariDataSource pool(TestDatabase database) {
+    private static HikariDataSource pool(DataSource database) {
         HikariConfig config = new HikariConfig();
-        config.setDataSource(database.dataSource());
+        config.setDataSource(database);
         config.setMaximumPoolSize(4);
         config.setConnectionTimeout(1000);
         return new HikariDataSource(config);

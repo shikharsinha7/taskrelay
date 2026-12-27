@@ -26,6 +26,10 @@ final class SlotPool implements AutoCloseable {
         this.threads = Executors.newFixedThreadPool(size, Thread.ofPlatform().name("taskrelay-slot-", 1).factory());
     }
 
+    int size() {
+        return size;
+    }
+
     /** Waits until at least one slot is free. Returns how many are. */
     synchronized int awaitFreeSlots() throws InterruptedException {
         while (busy == size) {

@@ -171,7 +171,8 @@ class SerializationKeyTest {
         CountDownLatch firstHasWritten = new CountDownLatch(1);
         CountDownLatch wakeUp = new CountDownLatch(1);
 
-        try (Cable cable = Cable.to(database); HikariDataSource itsPool = pool(cable.database(), 4); HikariDataSource healthyPool = pool(database, 4);
+        try (Cable cable = Cable.to(database); HikariDataSource itsPool = pool(Hooks.withoutAbortWhile(() -> true, cable.database().dataSource()), 4);
+                HikariDataSource healthyPool = pool(database, 4);
                 Worker _ = Worker.on(itsPool).id("frozen").queues(queue.name()).slots(1).transactionalHandler("test", (job, transaction) -> {
                     addToTheBalance(transaction, job);
                     firstHasWritten.countDown();
@@ -236,8 +237,12 @@ class SerializationKeyTest {
     }
 
     private static HikariDataSource pool(TestDatabase database, int connections) {
+        return pool(database.dataSource(), connections);
+    }
+
+    private static HikariDataSource pool(DataSource database, int connections) {
         HikariConfig config = new HikariConfig();
-        config.setDataSource(database.dataSource());
+        config.setDataSource(database);
         config.setMaximumPoolSize(connections);
         config.setConnectionTimeout(1000);
         return new HikariDataSource(config);

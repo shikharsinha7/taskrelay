@@ -14,11 +14,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Keeps the leases of the running jobs alive, and stops a handler whose lease is gone.
+ * Keeps the leases of the running jobs alive, and stops a handler whose lease is gone or whose time is up.
  *
- * <p>It has two threads. One sends the heartbeats. The other only looks at the clock, and gives a job up when no heartbeat
- * has got through for a whole lease. They are separate because the first one can be stuck: if the network goes silent, a
- * thread that waits for an answer can't notice that it has waited too long.
+ * <p>It has two threads. One sends the heartbeats. The other only looks at the clock. It gives a job up when no heartbeat
+ * has got through for a whole lease, and it interrupts a handler that has run for longer than it may. They are separate because the first one
+ * can be stuck: if the network goes silent, a thread that waits for an answer can't notice that it has waited too long.
  *
  * <p>Neither is what makes the queue correct. The token does that, in every write. This saves work that would be thrown away.
  */
@@ -68,6 +68,11 @@ final class Heartbeater implements AutoCloseable {
         jobs.forEach(RunningJob::stop);
     }
 
+    /** How many handlers were interrupted at least five seconds ago and are still running. Each of them has a slot that nobody can take back. */
+    int stuckHandlers() {
+        return (int) jobs.stream().filter(RunningJob::isStuck).count();
+    }
+
     /** Renews every lease that is due. */
     Duration beat() {
         long now = clock.getAsLong();
@@ -90,6 +95,12 @@ final class Heartbeater implements AutoCloseable {
 
     private void renew(Statements sql, Connection connection, RunningJob job) throws SQLException {
         try {
+            if (job.isOverLimit()) {
+                // Its lease is left to end. Then the reaper takes the job back, and without this it would write that the worker had died.
+                sql.noteAttempt(connection, job.claim(), job.failsBecause() + " and didn't end when it was interrupted");
+                job.overLimitIsNoted();
+                return;
+            }
             long sentAt = clock.getAsLong();
             if (sql.heartbeat(connection, job.claim())) {
                 job.renewed(sentAt);
@@ -106,12 +117,25 @@ final class Heartbeater implements AutoCloseable {
         }
     }
 
-    /** Gives up the jobs whose lease may have run out. No database here, see above. */
+    /**
+     * Gives up the jobs whose lease may have run out, and tells the handlers to stop that are over their limit. Then it looks after those
+     * that were told to stop and haven't. No database here, see above.
+     */
     Duration watch() {
         for (RunningJob job : jobs) {
             if (job.giveUpIfOverdue()) {
                 log.warn("gave up {}: {}", job, job.lostBecause());
             }
+            job.stopIfOverLimit().ifPresent(place -> log.warn("interrupted {}: {}", job, job.failsBecause(), place));
+            try {
+                if (job.disconnectIfItGoesOn()) {
+                    log.warn("{} goes on after its interrupt; its database connection was closed, in case it's waiting for an answer", job);
+                }
+            } catch (SQLException e) {
+                log.warn("could not close the database connection of {}", job, e);
+            }
+            job.noticeIfStuck().ifPresent(place -> log.error("{} doesn't stop. Java can't end a thread, so its slot is lost until the handler ends"
+                    + " by itself or this process does. Slots lost this way: {}", job, stuckHandlers(), place));
         }
         return TICK;
     }

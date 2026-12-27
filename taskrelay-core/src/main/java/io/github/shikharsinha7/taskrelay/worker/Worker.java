@@ -51,7 +51,7 @@ public final class Worker implements AutoCloseable {
         this.timeToStop = builder.timeToStop;
         this.slots = new SlotPool(builder.slots);
         this.heartbeater = new Heartbeater(builder.database, System::nanoTime);
-        this.runner = new JobRunner(builder.database, heartbeater, builder.plain, builder.transactional);
+        this.runner = new JobRunner(builder.database, heartbeater, builder.plain, builder.transactional, builder.maxRuntimes);
         Poller polling = new Poller(new Claimer(builder.database, id, builder.queues), slots, runner::run);
         heartbeater.start();
         this.reaper = Reaper.start(builder.database, builder.reaperInterval);
@@ -68,9 +68,24 @@ public final class Worker implements AutoCloseable {
         return id;
     }
 
+    /** How many jobs can run at the same time. */
+    public int slots() {
+        return slots.size();
+    }
+
+    /**
+     * How many of the slots are lost: their handlers were interrupted at least five seconds ago, because of their limit or because the lease was
+     * gone, and are still running. Java can't end a thread, so only the handler itself can give such a slot back. If this is as high as
+     * {@link #slots()}, the worker looks healthy and does nothing, and only a new process helps.
+     */
+    public int stuckHandlers() {
+        return heartbeater.stuckHandlers();
+    }
+
     /**
      * Claims nothing more and gives the running handlers time to finish, 20 s if nothing else was set. Then it interrupts them.
-     * A handler that stops has its job put back into the queue at once, and the attempt doesn't count. One that ignores the
+     * A handler that stops has its job put back into the queue at once, and the attempt doesn't count. A transactional one that goes on for two
+     * more seconds loses its connection, so that it doesn't wait for the database. One that ignores the
      * interrupt for five seconds is left behind: its work may still happen, so its job stays running until its lease ends.
      *
      * <p>Whoever stops the process has to allow for both, or the jobs wait for their leases as after a crash.
@@ -94,15 +109,18 @@ public final class Worker implements AutoCloseable {
 
     public static final class Builder {
 
+        private static final Duration LONGEST_LIMIT = Duration.ofDays(365);
+
         private final QueueDatabase database;
         private final Map<String, JobHandler> plain = new HashMap<>();
         private final Map<String, TransactionalJobHandler> transactional = new HashMap<>();
+        private final Map<String, Duration> maxRuntimes = new HashMap<>();
         private String id = newId();
         private List<String> queues = List.of("default");
         private int slots = 5;
         private Duration reaperInterval = Reaper.DEFAULT_INTERVAL;
         private Duration shutdownGrace = Duration.ofSeconds(20);
-        private Duration timeToStop = Duration.ofSeconds(5);
+        private Duration timeToStop = RunningJob.STUCK_AFTER;
 
         /** For tests that need a database access of their own. */
         Builder(QueueDatabase database) {
@@ -143,16 +161,45 @@ public final class Worker implements AutoCloseable {
             return this;
         }
 
+        /** A handler without a limit. If it hangs, its job is running and its slot is taken until somebody ends the process. */
         public Builder handler(String type, JobHandler handler) {
             checkIsNew(type);
             plain.put(type, handler);
             return this;
         }
 
+        /**
+         * A handler that may run for this long and is then interrupted, a tenth of a second later at most. If it ends with an exception, the job has
+         * failed and is tried again like after any other failure. If it doesn't end, the job is tried again when its lease is over.
+         */
+        public Builder handler(String type, Duration maxRuntime, JobHandler handler) {
+            limit(type, maxRuntime);
+            return handler(type, handler);
+        }
+
+        /** @see #handler(String, JobHandler) */
         public Builder transactionalHandler(String type, TransactionalJobHandler handler) {
             checkIsNew(type);
             transactional.put(type, handler);
             return this;
+        }
+
+        /**
+         * Like {@link #handler(String, Duration, JobHandler)}, and two seconds after the interrupt the connection is closed too. That ends a handler
+         * that waits for an answer from PostgreSQL, which an interrupt doesn't.
+         */
+        public Builder transactionalHandler(String type, Duration maxRuntime, TransactionalJobHandler handler) {
+            limit(type, maxRuntime);
+            return transactionalHandler(type, handler);
+        }
+
+        private void limit(String type, Duration maxRuntime) {
+            if (maxRuntime.compareTo(Duration.ofMillis(1)) < 0 || maxRuntime.compareTo(LONGEST_LIMIT) > 0) {
+                throw new IllegalArgumentException("the limit for jobs of type " + type + " must be from 1 ms to " + LONGEST_LIMIT.toDays()
+                        + " days, not " + maxRuntime);
+            }
+            checkIsNew(type);
+            maxRuntimes.put(type, maxRuntime);
         }
 
         private void checkIsNew(String type) {

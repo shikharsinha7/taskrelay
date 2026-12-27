@@ -150,7 +150,7 @@ plan; the rest came up while writing this document.
 | T-F-1 | Worker killed in the middle of a job | The lease stops being renewed. When it expires, any node's reaper puts the job back with backoff, or marks it `dead` if no attempts are left. The attempt ends `lease_expired` | `taskrelay_leases_expired_total` |
 | T-F-2 | Worker freezes past its lease, then wakes up (a zombie) | Its next write matches no row. A transactional effect rolls back; the attempt becomes `fenced`. A plain effect may have happened twice | `taskrelay_fenced_total` |
 | T-F-3 | Handler throws | Back to `queued` with backoff; `dead` after `max_attempts` | Failure and dead counters |
-| T-F-4 | Handler hangs while heartbeats go on | `max_runtime`: past it, renewal stops and the handler is interrupted; the reaper requeues the job | Age of the oldest running job |
+| T-F-4 | Handler hangs while heartbeats go on | With a limit (`max_runtime`): the handler is interrupted and its lease isn't renewed any more. If it stops, its job fails at once and is tried again. If it doesn't, the reaper takes the job back when the lease ends. Either way the job says that it was the limit. Without a limit it hangs until its worker ends | Age of the oldest running job; `last_error` |
 | T-F-5 | Database unreachable for less than a lease | The next heartbeat succeeds; nothing is lost | `taskrelay_heartbeat_failures_total` |
 | T-F-6 | Database unreachable for longer than a lease | The worker stops starting work and interrupts its handlers at its own deadline (self-fencing). Afterwards its writes match, or return 0 rows | Same, plus connection errors |
 | T-F-7 | PostgreSQL restarts during a claim | The claim is one statement: it happened or it didn't. If the worker never hears of it, the lease expires | Connection errors |
@@ -171,7 +171,7 @@ plan; the rest came up while writing this document.
 | T-F-22 | No scheduler ran for hours, or for a week | The schedule's missed-run policy decides, once for the whole outage: catch up, only the latest, or only what's still fresh. The work doesn't grow with the outage | `SKIPPED_MISSED` slots |
 | T-F-23 | A producer retries and enqueues twice | The existing job comes back, marked `deduplicated` | – |
 | T-F-24 | No node is running, so nothing reaps | Expired leases wait. The first node back catches up, 500 per pass | `taskrelay_expired_running_jobs` |
-| T-F-25 | A handler ignores the interrupt at shutdown | Its job is not released, because its effect may still happen. The lease expires | Expired leases during deploys |
+| T-F-25 | A handler ignores the interrupt at shutdown | Its job is not released, because its effect may still happen. A transactional handler loses its connection after 2 s, so its effect can't. The lease expires | Expired leases during deploys |
 | T-F-26 | A worker claims a job type it doesn't know (rolling deploy) | Given back for 30 s; never `dead` | `taskrelay_unknown_type_total` |
 | T-F-27 | Claiming more jobs than there are free slots | Doesn't happen: the batch size is the number of free slots | Expired leases far above crashes |
 | T-F-28 | One hot `serialization_key` with a deep backlog | The keyed claim walks past the blocked jobs. A known limit | Claim latency |
@@ -197,6 +197,9 @@ plan; the rest came up while writing this document.
 | T-F-48 | A schedule is triggered by hand in the second of a due time, or twice in one second | One run and one job. Whoever triggers second hears `"deduplicated": true` and which job it is | – |
 | T-F-49 | A scheduler dies in the middle of a step, or never hears that its commit has gone through | One transaction: either all of the step has happened or nothing. The next scheduler that looks does it, or finds it done | – |
 | T-F-50 | A scheduler freezes in the middle of a step and wakes up later | Its schedule stands still, and no other. Once PostgreSQL has ended the transaction (`idle_in_transaction_session_timeout`, 60 s in Compose), another scheduler does the step, and the policy decides if the schedule is behind by more than its grace by then. The frozen one finds its transaction gone. Until then, whoever changes, triggers or deletes this schedule over HTTP gets `503 TRY_AGAIN` after five seconds. **PostgreSQL's own default for that timeout is never**, so set it | `v_overdue_schedules` |
+| T-F-51 | A handler ignores the interrupt at its limit, or after a lost lease | Nobody can end it. Java can't stop a thread, so its slot is lost until the handler ends by itself or the process does. The job isn't: another worker does it once the lease is over. If all slots are lost, the worker's health is `DOWN` | The log, with the place where the handler is; `/actuator/health` |
+| T-F-52 | A transactional handler hangs inside a SQL statement, at its limit or at a shutdown | The JDBC driver doesn't notice an interrupt. 2 s after it the worker closes the connection, and the handler gets an exception | The log |
+| T-F-53 | A worker is killed, or closes a handler's connection, while PostgreSQL is working on a statement of it | PostgreSQL doesn't look whether anybody is still there. The session goes on until the statement is over and keeps its row locks, and the same job waits for them at its next attempt. With `client_connection_check_interval` it looks: every 5 s in Compose. **PostgreSQL's own default is never**, so set it | Sessions in `pg_stat_activity` without a client; `log_lock_waits` |
 
 ## 6. API
 
@@ -550,14 +553,16 @@ connection from beginning to end. For a plain one it holds none while the handle
   back to its old place in the queue, with its attempt. One that returns has done its work, and `PermanentFailure` still
   means `dead`. A handler that is still running 5 s after the interrupt is left behind. Its effect may still happen, so
   its job isn't released: it keeps its lease, which nobody renews any more, until that ends (T-F-25). A handler in the
-  middle of a long SQL statement belongs here too, because the JDBC driver doesn't react to interrupts.
+  middle of a long SQL statement used to belong here too, because the JDBC driver doesn't react to interrupts. Since
+  W7.1 its connection is closed after 2 s, and its job is given back like the others.
 - **A shutdown is not a lost lease.** Both interrupt the handler, but at a shutdown the job is still this worker's, so
   `isLeaseLost()` stays false, heartbeats go on until the handler has ended, and nothing is written to `last_error`. If
   the lease was lost before, that remains the reason.
 - **Time to stop:** a worker needs 25 s at most, so whoever stops it has to wait longer. Compose has
   `stop_grace_period: 30s`; with Docker's default of 10 s it would be killed halfway (T-F-40).
-- **`max_runtime`** is set where a handler is registered, per job type. The schema has no column for it, and it
-  describes the code, not the job.
+- **A time limit for a handler** (`max_runtime`) is set where the handler is registered, per job type:
+  `Worker.on(...).handler("resize_image", Duration.ofMinutes(2), job -> ...)`. The schema has no column for it, because
+  it describes the code, not the job. Without one there is no limit. How it works is under "A handler that hangs" below.
 - **Reaper:** one thread, every 5 s, up to 500 jobs per pass, and at once again after a full pass. A worker brings its
   own. A process without a worker, such as the API, runs one too. It works on all queues, not only on its worker's.
 - **Scheduler:** one thread, once a second, on all schedules. The app starts one in every process, with a worker or
@@ -567,6 +572,54 @@ connection from beginning to end. For a plain one it holds none while the handle
   app refuses to start a worker whose pool is smaller.
 - **Roles:** `taskrelay.worker.enabled` decides whether a process of the app runs jobs. In Compose the API doesn't, and
   two worker containers do.
+
+**A handler that hangs** (T-F-4). Heartbeats go on as long as the process lives, so a handler that waits for something
+that never comes would keep its job for ever. With a limit it doesn't. The time counts from the moment the handler
+begins, by the worker's clock, and the thread that watches the leases looks ten times a second. When the time is up:
+
+- *The handler is interrupted, and the log says where it was,* with the stack of its thread. That's usually the answer
+  to why it hangs.
+- *Its lease isn't renewed any more.* So whatever the handler does, the job is free again after one lease at most.
+- *If it ends with an exception,* the job has failed, like after any other exception: the attempt counts, and there's a
+  backoff. That happens at once. The plan left the job to the reaper, which would have meant up to a whole lease of
+  waiting, and a `last_error` that says the worker is dead. Now it says
+  `it ran for longer than its limit of 5 s; the handler ended with java.lang.InterruptedException`.
+- *If it returns,* its work is done and counts, as after the interrupt at a shutdown. Throwing it away would only mean
+  to do it again.
+- *If it does neither,* the job waits until the lease is over and is then taken back. The worker is alive, though, so
+  "presumed dead" would be a wrong trail. Right after the interrupt the worker writes the reason into the attempt
+  (`note_attempt`), and the reaper repeats it in `last_error`. If the database can't be reached at that moment and for
+  the rest of the lease, only the log knows.
+
+*What the handler hears.* `isLeaseLost()` stays false, because the lease isn't lost: what the handler finishes now still
+counts. It turns true when the lease ends. A handler that never blocks notices the limit by
+`Thread.currentThread().isInterrupted()`, which is true after every interrupt, whatever it was for.
+
+*Three reasons for one interrupt.* The lease is lost, the worker is closing, or the time is up. Two of them can come
+together, and they mean different things for the job: a failure, or no failure at all. The first one counts. A handler
+that was over its limit before the shutdown has failed. One that reaches its limit while it's being stopped is given
+back with its attempt. And once the handler has ended, none of them can come any more: the completion can take as long
+as it wants.
+
+*A handler that waits for PostgreSQL* doesn't notice an interrupt, because the driver doesn't. But a transactional
+handler's connection is the worker's. If the handler is still there 2 s after an interrupt, for whatever reason it was
+interrupted, `Connection.abort` closes the connection under it, and the handler gets an exception within milliseconds.
+In the build sandbox that worked in the middle of `pg_sleep`, of a long count, and while waiting for a row lock. A plain
+handler that hangs in SQL has a connection of its own that the worker doesn't know, so it needs a `statement_timeout` or
+the driver's `socketTimeout`. The same goes for HTTP clients.
+
+*The other end of that connection.* Closing it ended the handler, but not the statement: PostgreSQL went on with it, for
+as long as anybody watched, and kept the row locks of the transaction. The same is true when a worker is killed. Then
+the job's next attempt waits for the locks of the one before. PostgreSQL can look whether its client is still there
+while a statement runs, but it does so only if `client_connection_check_interval` is set (T-F-53). Compose sets it to 5
+s.
+
+*A handler that ignores all of that* keeps its slot (T-F-51). Java has no way to end a thread: `Thread.stop` throws
+`UnsupportedOperationException` since Java 20, because it used to leave locks open and objects half changed. What can be
+ended is the process. So the worker counts: five seconds after its interrupt such a handler is called stuck, the log
+says so once, and `Worker.stuckHandlers()` knows how many there are. When every slot is lost, the worker would look
+healthy and claim nothing for ever. Then `/actuator/health` says `DOWN`, and whoever watches it can replace the process.
+As long as one slot works, it stays `UP`, because a restart would also interrupt the jobs that are fine.
 
 **Enqueue conflicts.** No row back from `enqueue` means one of the two keys is taken. The existing job is looked up,
 `enqueue_key` first. The look-up can find nothing: a `dedupe_key` is freed the moment its job finishes, which may be
@@ -817,7 +870,10 @@ and long everywhere else, so a slow machine can't expire one by accident.
 
    - *A worker dies or freezes as a whole.* Each has one slot and reaches the database through a cable of its own. Cut,
      no heartbeat gets through either, as in a process that hangs. Closed, PostgreSQL sees what it sees after a
-     `SIGKILL`: connections that end in the middle of a transaction.
+     `SIGKILL`: connections that end in the middle of a transaction. Since W7.1 a worker closes the connection of a
+     handler that goes on for 2 s after its lease was lost. A frozen process can't, so a frozen worker in the tests doesn't
+     either (`Hooks.withoutAbortWhile`). Otherwise the zombie fails before it comes to its completion, and nobody tries the
+     token there: on a slow machine, `MutantsTest` missed M1 because of that.
    - *The plan is known.* What happens to a run of a handler follows from the seed, the job and the attempt. So the
      history can be compared with the plan: every planned crash has to end as `lease_expired` and every stall as
      `fenced`, and there have to be some of each. The seed is printed, and `-Dchaos.seed=...` repeats the plan.

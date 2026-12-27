@@ -34,10 +34,14 @@ services:
       POSTGRES_PASSWORD: relay_owner_pw
     # idle_in_transaction_session_timeout: one forgotten open transaction keeps vacuum from cleaning the jobs table,
     # and every claim gets slower. After 60 s PostgreSQL ends it.
+    # client_connection_check_interval: a session whose client is gone, because its worker was killed or has closed the connection, ends
+    # within 5 s, even in the middle of a statement. By default PostgreSQL doesn't look, and the session keeps its row locks until the
+    # statement is over. The same job, at its next attempt, would wait for them.
     command: >
       postgres -c shared_buffers=256MB -c max_connections=200
       -c log_lock_waits=on -c log_min_duration_statement=200
       -c idle_in_transaction_session_timeout=60000
+      -c client_connection_check_interval=5000
     ports: ["127.0.0.1:5432:5432"]      # this machine only: the password is in this file
     volumes: ["pgdata:/var/lib/postgresql/data"]
     healthcheck:

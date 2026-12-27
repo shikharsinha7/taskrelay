@@ -142,6 +142,14 @@ UPDATE jobs SET
 WHERE id = :id AND lease_token = :lease_token AND status = 'running'
 RETURNING status;
 
+-- name: note_attempt
+-- The handler has run for longer than it may, and it was interrupted. Its worker is alive, but it doesn't renew the lease any more. If
+-- the handler ends, "complete_attempt" replaces this. If it doesn't, "reap" finds it here and repeats it in the job's last_error.
+-- NOWAIT for the same reason as in "heartbeat".
+UPDATE job_attempts SET error = left(:error, 500)
+WHERE id = (SELECT id FROM job_attempts WHERE job_id = :id AND lease_token = :lease_token AND outcome IS NULL
+            FOR NO KEY UPDATE NOWAIT);
+
 -- name: reap
 -- Take back jobs whose lease ran out: requeue them, or mark them dead. The lost attempt was counted at the claim, so a
 -- job that kills its worker every time runs out of attempts like any other.
@@ -149,23 +157,25 @@ RETURNING status;
 -- FOR NO KEY UPDATE is the lock an UPDATE like this takes anyway. The usual FOR UPDATE also collides with foreign keys: if a
 -- handler has inserted a row that references its job, and its worker froze with that transaction open, the job would look
 -- locked and be stepped over for as long as the frozen worker stays connected.
+-- The attempt keeps what its worker has noted about it (see "note_attempt"). Without a note, the worker is presumed dead.
 WITH expired AS (
   SELECT id, lease_token FROM jobs
   WHERE status = 'running' AND lease_until < now()
   ORDER BY lease_until LIMIT :limit
   FOR NO KEY UPDATE SKIP LOCKED
+), closed AS (
+  UPDATE job_attempts a SET finished_at = now(), outcome = 'lease_expired'
+  FROM expired e WHERE a.job_id = e.id AND a.lease_token = e.lease_token
+  RETURNING a.job_id, a.error
 ), reaped AS (
   UPDATE jobs j SET
      status      = CASE WHEN j.attempts >= j.max_attempts THEN 'dead' ELSE 'queued' END,
      run_at      = CASE WHEN j.attempts >= j.max_attempts THEN j.run_at ELSE now() + retry_delay(j.attempts - j.attempts_before) END,
      finished_at = CASE WHEN j.attempts >= j.max_attempts THEN now() END,
-     last_error  = 'lease expired (worker ' || j.worker_id || ' presumed dead)',
+     last_error  = COALESCE((SELECT c.error FROM closed c WHERE c.job_id = j.id), 'lease expired (worker ' || j.worker_id || ' presumed dead)'),
      lease_token = NULL, lease_until = NULL, worker_id = NULL, updated_at = now()
   FROM expired e WHERE j.id = e.id
   RETURNING j.id, j.status
-), closed AS (
-  UPDATE job_attempts a SET finished_at = now(), outcome = 'lease_expired'
-  FROM expired e WHERE a.job_id = e.id AND a.lease_token = e.lease_token
 )
 SELECT id, status FROM reaped;
 

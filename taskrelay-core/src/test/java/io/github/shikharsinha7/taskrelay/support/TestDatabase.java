@@ -88,8 +88,9 @@ public record TestDatabase(String url, String username, String password) {
     private static final class Server {
 
         static final PostgreSQLContainer CONTAINER = new PostgreSQLContainer(DockerImageName.parse(POSTGRES_IMAGE))
-                // fsync off only because test data is thrown away
-                .withCommand("postgres", "-c", "fsync=off", "-c", "deadlock_timeout=200ms", "-c", "max_connections=200");
+                // fsync off only because test data is thrown away. client_connection_check_interval: see docker-compose.yml
+                .withCommand("postgres", "-c", "fsync=off", "-c", "deadlock_timeout=200ms", "-c", "max_connections=200",
+                        "-c", "client_connection_check_interval=1s");
 
         static {
             CONTAINER.start();

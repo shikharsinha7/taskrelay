@@ -33,15 +33,18 @@ final class JobRunner {
     private final Heartbeater heartbeater;
     private final Map<String, JobHandler> plain;
     private final Map<String, TransactionalJobHandler> transactional;
+    private final Map<String, Duration> maxRuntimes;
 
     private boolean stopping; // guarded by this
 
+    /** @param maxRuntimes by type of job. A type that isn't in here has no limit */
     JobRunner(QueueDatabase database, Heartbeater heartbeater, Map<String, JobHandler> plain,
-            Map<String, TransactionalJobHandler> transactional) {
+            Map<String, TransactionalJobHandler> transactional, Map<String, Duration> maxRuntimes) {
         this.database = database;
         this.heartbeater = heartbeater;
         this.plain = Map.copyOf(plain);
         this.transactional = Map.copyOf(transactional);
+        this.maxRuntimes = Map.copyOf(maxRuntimes);
     }
 
     void run(ClaimedJob claim) {
@@ -50,7 +53,7 @@ final class JobRunner {
             giveBack(claim, UNKNOWN_TYPE_DELAY);
             return;
         }
-        RunningJob job = new RunningJob(claim, heartbeater.clock());
+        RunningJob job = new RunningJob(claim, maxRuntimes.get(claim.type()), heartbeater.clock());
         if (!mayStart(job)) {
             log.info("{} was claimed just before this worker had to stop; giving it back", job);
             giveBack(claim, Duration.ZERO);
@@ -64,16 +67,19 @@ final class JobRunner {
                 log.debug("{} succeeded", job);
             } else {
                 log.warn("{} was not this worker's any more when it was done; its result is thrown away", job);
-                noteThatWeCameBack(claim);
+                noteThatWeCameBack(job);
             }
         } catch (Throwable e) { // whatever a handler throws, an Error too, is a failure of its job and not of this worker
-            handlerEnded(job);
+            handlerEnded(job); // again, for a handler that never began, because there was no connection for it
             if (job.wasStopped() && !(e instanceof PermanentFailure)) {
                 log.info("{} was stopped because this worker is closing; giving it back ({})", job, e.toString());
                 giveBack(claim, Duration.ZERO);
             } else {
                 failed(job, e);
             }
+        }
+        if (job.wasStuck()) {
+            log.warn("the handler of {} has ended after all, and its slot is free again", job);
         }
     }
 
@@ -96,8 +102,12 @@ final class JobRunner {
     }
 
     private boolean runPlain(JobHandler handler, RunningJob job) throws Exception {
-        handler.handle(job);
-        handlerEnded(job);
+        job.handlerStarts(null);
+        try {
+            handler.handle(job);
+        } finally {
+            handlerEnded(job);
+        }
         return database.inTransaction((sql, connection) -> complete(sql, connection, job));
     }
 
@@ -111,8 +121,12 @@ final class JobRunner {
     private boolean runTransactional(TransactionalJobHandler handler, RunningJob job) throws Exception {
         try (Connection transaction = database.begin()) {
             try {
-                handler.handle(job, HandlerTransaction.of(transaction));
-                handlerEnded(job);
+                job.handlerStarts(transaction);
+                try {
+                    handler.handle(job, HandlerTransaction.of(transaction));
+                } finally {
+                    handlerEnded(job); // before the connection goes back to the pool, so that nobody closes it any more
+                }
                 return database.limited(transaction, (sql, connection) -> {
                     boolean stillOurs = complete(sql, connection, job);
                     if (stillOurs) {
@@ -172,7 +186,7 @@ final class JobRunner {
         }
         if (status.isEmpty()) {
             log.warn("{} failed, but it was not this worker's any more, or it had been completed already", job, reason);
-            noteThatWeCameBack(job.claim());
+            noteThatWeCameBack(job);
         } else if (status.get().equals("dead")) {
             log.error("{} failed and is dead", job, reason);
         } else {
@@ -184,18 +198,23 @@ final class JobRunner {
      * For {@code last_error} and the history; the log has the stack trace. PostgreSQL can't store the character NUL.
      *
      * <p>The lease is mentioned only if the handler was interrupted or told because of it. Its deadline may also have passed since then, as
-     * nobody renews it any more, and that would have nothing to do with the failure.
+     * nobody renews it any more, and that would have nothing to do with the failure. The same goes for the limit.
      */
     private static String describe(RunningJob job, Throwable reason) {
-        String lost = job.lostBecause();
-        String error = lost == null ? reason.toString() : lost + "; the handler ended with " + reason;
+        String interrupted = job.failsBecause();
+        String error = interrupted == null ? reason.toString() : interrupted + "; the handler ended with " + reason;
         return error.replace('\0', '?');
     }
 
     /** The reaper has closed the attempt as if this worker had died. It hasn't, it was only slow, and the history says so. */
-    private void noteThatWeCameBack(ClaimedJob job) {
+    private void noteThatWeCameBack(RunningJob job) {
+        String error = (job.isOverLimit() ? job.failsBecause() + ", and " : "") + "came back after losing its lease";
+        noteThatWeCameBack(job.claim(), error);
+    }
+
+    private void noteThatWeCameBack(ClaimedJob job, String error) {
         try {
-            database.run((sql, connection) -> sql.markFenced(connection, job, "came back after losing its lease"));
+            database.run((sql, connection) -> sql.markFenced(connection, job, error));
         } catch (SQLException e) {
             log.warn("could not note in the history of {} that its worker came back: {}", job, e.toString());
         }
@@ -209,7 +228,7 @@ final class JobRunner {
         try {
             if (!database.run((sql, connection) -> sql.releaseLease(connection, claim, delay))) {
                 log.warn("{} was not this worker's any more when it was to be given back", claim);
-                noteThatWeCameBack(claim);
+                noteThatWeCameBack(claim, "came back after losing its lease");
             }
         } catch (SQLException e) {
             log.warn("could not give {} back; it stays here until its lease ends: {}", claim, e.toString());

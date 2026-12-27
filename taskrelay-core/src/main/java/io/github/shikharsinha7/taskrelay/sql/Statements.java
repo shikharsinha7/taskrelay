@@ -153,6 +153,14 @@ public final class Statements {
         owned("complete_attempt", connection, job).set("outcome", outcome).set("error", error).update();
     }
 
+    /**
+     * Writes into this worker's attempt, which is still open, what is wrong with it. If the attempt ends, that is replaced. If the reaper has to end
+     * it, this is what the job's last error says. Fails at once with SQLSTATE 55P03 if somebody has the attempt's row locked.
+     */
+    public void noteAttempt(Connection connection, ClaimedJob job, String error) throws SQLException {
+        owned("note_attempt", connection, job).set("error", error).update();
+    }
+
     /** Changes "lease_expired" to "fenced" in the history of this worker's attempt, if the reaper has closed it. */
     public boolean markFenced(Connection connection, ClaimedJob job, String error) throws SQLException {
         return owned("mark_fenced", connection, job).set("error", error).update() == 1;

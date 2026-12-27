@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W6.5 (daylight saving)   Last updated: 2026-12-26
+Project: TaskRelay   Step: W7.1 (a handler that hangs)   Last updated: 2026-12-26
 
 ## Checkpoint gates
 
@@ -53,7 +53,11 @@ Project: TaskRelay   Step: W6.5 (daylight saving)   Last updated: 2026-12-26
 | W6.3 | `feat(api): create, change, trigger and delete schedules` (not in the plan) | done |
 | W6.4 | `test(schedule): three competing schedulers never double-fire a slot` | done |
 | W6.5 | `test(schedule): DST cases with the observed behaviour written down` | done |
-| W7 | metrics and dashboard, `max_runtime`, retention | next |
+| W7.1 | `feat(worker): max_runtime ends a handler that hangs` | done |
+| W7.2 | `feat(retention): batched purge of finished jobs and old slots` | next |
+| W7.3 | `feat(obs): Micrometer metrics for queues, workers, cron and the purge` | |
+| W7.4 | `feat(obs): Prometheus and a Grafana dashboard in Compose` | |
+| W7.5 | `perf(queue): list the queues without compiling the plan every time` (not in the plan) | |
 | W8 | benchmarks, bloat experiment, README and docs; tag `v1.0` | |
 
 ## Checks run
@@ -240,13 +244,22 @@ Project: TaskRelay   Step: W6.5 (daylight saving)   Last updated: 2026-12-26
 | 2026-12-26 | Build sandbox | W6.5: the new tests of the app and `ScheduleAdminTest` with six busy loops on the two cores | the app's 4 of 4 runs green. `ScheduleAdminTest` 3 of 4: a new test took steps until nothing was due, and under load the next second was due before it had counted to a million. It takes one step now, and 8 of 8 were green |
 | 2026-12-26 | Build sandbox | W6.5: both commands of `ci.yml` again, with all tests of week 6 | 732 tests = 697 in `test` (3 min 47 s) + 35 in `chaos-and-mutants` (2 min 32 s), none in both, none missing |
 | 2026-12-26 | Build sandbox | W6.5: `scripts/chaos.sh --keys 50 --schedule` as the nightly run does it, and the default with 5,000 jobs and 4 kills, both again with the final code | clean, both. 20 kills hit 63 running jobs, 29 with a key and 4 of the schedule. The schedule had 438 seconds and 438 jobs, and there were 100,438 effects for 100,438 jobs |
+| 2026-12-26 | GitHub Actions | CI runs #29 to #33 (W6.1 to W6.5), the first ones with two jobs | green, 3 min 29 s, 3 min 48 s, 3 min 51 s, 3 min 59 s and 3 min 50 s. In #33 `test` took 3 min 39 s and `chaos-and-mutants` 2 min 22 s |
+| 2026-12-26 | GitHub Actions | nightly-chaos #4, started by the schedule before week 6 was pushed | green, 5 min 8 s |
+| 2026-12-26 | GitHub Actions | nightly-chaos #5, started by hand on W6.5 | green, 5 min 43 s, the first one with `--keys 50 --schedule` on GitHub |
+| 2026-12-26 | GitHub | W6.1 to W6.5 pushed; each commit compared with its snapshot | identical |
+| 2026-12-26 | Build sandbox | Before W7.1: what is there already for week 7, looked up in the code | Six statements with their tests (`purge_finished`, `metrics_depth`, `metrics_oldest_ready`, `metrics_workers_alive`, `worker_beat`, `worker_stop`), the table `workers`, the index `jobs_finished_idx` and `/actuator/health`. Missing: Java that calls those six, `max_runtime`, a purge that runs, every metric, `/actuator/prometheus`, Prometheus and Grafana. The plan's three steps are replaced by those in the table above |
+| 2026-12-26 | Build sandbox | W7.1: a handler in the middle of an SQL statement (`pg_sleep`, a row lock, a long count), its thread interrupted | nothing happens: the JDBC driver doesn't notice. `Connection.abort` from another thread ends the handler after 0 to 19 ms |
+| 2026-12-26 | Build sandbox | W7.1: what PostgreSQL does after that `abort` | It goes on with the statement and keeps its row locks, for more than 12 s in this test. With `client_connection_check_interval` at 1 s the session was gone after about 1 s. PostgreSQL's default is not to look at all, so Compose sets it now, to 5 s. The same holds for a worker that was killed |
+| 2026-12-26 | Build sandbox | W7.1: `./mvnw verify` in a clean folder with an empty Maven cache | 753 tests green (563 in the core, 190 in the app) in 6 min 13 s |
+| 2026-12-26 | Build sandbox | W7.1: 42 mutants (the limit, what the first reason for an interrupt is, the note for the reaper, the closed connection, stuck slots, the reaper's statement) | 42 of 42 caught. Three survived at first, one more made the tests hang, and that isn't caught either. The tests are better now, and they end |
+| 2026-12-26 | Build sandbox | W7.1: `MutantsTest` after new tests had been added in front of an old one | red, because it expected the text "1 dead" and the job had number 4 now. It doesn't look at the number any more |
 
 ## This step
 
-Done:      Week 6: cron schedules over HTTP, exact with three schedulers and under every policy, one decision after a week of outage,
-           the two days of daylight saving tested and written down, and a chaos run with a schedule every second.
-Next:      W7: metrics and dashboard, `max_runtime`, retention.
+Done:      A type of job can have a limit. A handler that runs for longer is interrupted, its job fails with the real reason and runs again. If it hangs
+           in SQL, its connection is closed. If nothing helps, its slot is lost, and that can be seen.
+Next:      W7.2: the purge.
 Blocked:   Nothing.
-Not run yet: CI with two jobs, and the nightly run with a schedule, on GitHub.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
            concurrency limits per type, LedgerCore's webhooks on TaskRelay).

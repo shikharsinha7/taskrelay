@@ -3,6 +3,7 @@ package io.github.shikharsinha7.taskrelay.chaos;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.shikharsinha7.taskrelay.support.Cable;
+import io.github.shikharsinha7.taskrelay.support.Hooks;
 import io.github.shikharsinha7.taskrelay.support.TestDatabase;
 import io.github.shikharsinha7.taskrelay.worker.Worker;
 import java.io.IOException;
@@ -23,11 +24,12 @@ final class Machine {
     private final Cable cable;
     private final HikariDataSource pool;
     private Worker worker; // guarded by this
+    private volatile boolean frozen;
 
     Machine(TestDatabase database) throws IOException {
         cable = Cable.to(database);
         HikariConfig config = new HikariConfig();
-        config.setDataSource(cable.database().dataSource());
+        config.setDataSource(Hooks.withoutAbortWhile(() -> frozen, cable.database().dataSource()));
         config.setMaximumPoolSize(CONNECTIONS);
         pool = new HikariDataSource(config);
     }
@@ -45,11 +47,13 @@ final class Machine {
     }
 
     void freeze() {
+        frozen = true;
         cable.cut();
     }
 
     void thaw() {
         cable.mend();
+        frozen = false;
     }
 
     /** As after a SIGKILL, when the kernel closes the sockets of the dead process. */
