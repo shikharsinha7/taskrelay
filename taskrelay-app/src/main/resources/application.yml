@@ -8,12 +8,12 @@ spring:
     username: relay_owner
     password: relay_owner_pw
     hikari:
-      # Five handler threads, plus one connection each for the poller, the heartbeater, the reaper and the scheduler.
+      # Five handler threads, plus one connection each for the poller, the heartbeater, the reaper, the scheduler and the purge.
       # With fewer, a heartbeat can wait behind the handlers' own transactions until its job's lease has expired.
-      maximum-pool-size: 9
+      maximum-pool-size: 10
       connection-timeout: 2000
   flyway:
-    # V1 and V3 (the queue) come from taskrelay-core's jar, V2 and V4 (the demo tables) from this module.
+    # V1, V3, V5 and V6 (the queue) come from taskrelay-core's jar, V2, V4 and V7 (the demo tables) from this module.
     locations: classpath:db/migration
 
   jackson:
@@ -26,10 +26,17 @@ taskrelay:
   worker:
     enabled: false      # true: this process runs jobs. In Compose: TASKRELAY_WORKER_ENABLED
     queues: default
-    slots: 5            # the pool above needs four connections more than this; a worker with too few doesn't start
+    slots: 5            # the pool above needs five connections more than this; a worker with too few doesn't start
     # When the process is asked to stop, running jobs have this long to finish. Then they are interrupted, and have 5 s to
     # stop. Whoever stops the process has to wait longer than both: stop_grace_period in docker-compose.yml.
     shutdown-grace: 20s
+  # What is deleted, and when. Dead jobs never are. On a database that is older than this feature, the first round deletes everything
+  # that is too old by then. Switch it off before the update if you want to keep it: TASKRELAY_RETENTION_ENABLED=false
+  retention:
+    enabled: true
+    keep-jobs: 7d       # after they succeeded or were cancelled. An Idempotency-Key is forgotten together with its job
+    keep-runs: 7d       # of cron schedules. Each schedule keeps its newest hundred, however old they are
+    every: 10m
 
 management:
   endpoints:

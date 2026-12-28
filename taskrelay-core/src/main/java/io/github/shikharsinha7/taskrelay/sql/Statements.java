@@ -185,6 +185,44 @@ public final class Statements {
     public record ReapedJob(long id, String status) {
     }
 
+    /**
+     * Up to {@code limit} jobs that succeeded or were cancelled longer ago than this, the oldest first.
+     *
+     * @param after the last one of the batch before, or null to begin with the oldest
+     */
+    public List<FinishedJob> findFinished(Connection connection, Duration keep, FinishedJob after, int limit) throws SQLException {
+        return query("find_finished", connection).set("keep_seconds", keep.toSeconds())
+                .set("after", after == null ? null : after.finishedAt()).set("after_id", after == null ? 0 : after.id()).set("limit", limit)
+                .list(row -> new FinishedJob(row.getLong("id"), instant(row, "finished_at")));
+    }
+
+    public record FinishedJob(long id, Instant finishedAt) {
+    }
+
+    /** Deletes these jobs, except those that another table needs, and those that somebody has locked. Fails if one of them can't be deleted. */
+    public PurgedBatch purgeFinished(Connection connection, List<FinishedJob> jobs, Duration keep) throws SQLException {
+        return query("purge_finished", connection).set("ids", jobs.stream().map(FinishedJob::id).toArray(Long[]::new))
+                .set("keep_seconds", keep.toSeconds())
+                .first(row -> new PurgedBatch(row.getInt("deleted"), row.getInt("in_use"), row.getString("used_by"))).orElseThrow();
+    }
+
+    /** @param usedBy the tables that refer to those that are in use, or null */
+    public record PurgedBatch(int deleted, int inUse, String usedBy) {
+    }
+
+    /**
+     * Deletes up to {@code limit} runs of schedules that were due longer ago than this, but none that could be due again, and none of the newest of each
+     * schedule. Returns how many.
+     */
+    public int purgeRuns(Connection connection, Duration keep, int newest, int limit) throws SQLException {
+        return query("purge_runs", connection).set("keep_seconds", keep.toSeconds()).set("newest", newest).set("limit", limit).update();
+    }
+
+    /** Deletes the rows of workers that haven't been heard of for longer than this. Returns how many. */
+    public int purgeWorkers(Connection connection, Duration keep) throws SQLException {
+        return query("purge_workers", connection).set("keep_seconds", keep.toSeconds()).update();
+    }
+
     /** Ends a job that is waiting. False if there is no waiting job with this id. */
     public boolean cancel(Connection connection, long jobId) throws SQLException {
         return query("cancel", connection).set("id", jobId).first(row -> true).isPresent();

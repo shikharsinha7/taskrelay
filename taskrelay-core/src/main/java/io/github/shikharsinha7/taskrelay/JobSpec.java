@@ -17,7 +17,8 @@ import java.util.Objects;
  * @param delay            not before this long after the job is created, measured by the database's clock
  * @param maxAttempts      1 to 100, or null for the queue's own setting. A replay grants as many again
  * @param dedupeKey        at most one waiting or running job per key: "is this work already pending?"
- * @param enqueueKey       at most one job per key for as long as the job exists: "did this request already create a job?"
+ * @param enqueueKey       at most one job per key for as long as the job exists: "did this request already create a job?" It's forgotten when the
+ *                         job is deleted, and {@link io.github.shikharsinha7.taskrelay.background.Purge} does that some time after it has finished
  * @param serializationKey at most one running job per key: "may this run right now?" Another job of the key can begin once the lease of
  *                         this one is lost, and a worker that was only frozen may still be at it: see {@link JobHandler}
  */

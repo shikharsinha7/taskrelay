@@ -40,7 +40,8 @@ curl -H "$AUTH" -H 'Content-Type: application/json' -H 'Idempotency-Key: order-4
 curl -H "$AUTH" localhost:8080/v1/jobs/1
 ```
 
-Send the first request again, and the answer is the same job, with `"deduplicated": true`.
+Send the first request again, and the answer is the same job, with `"deduplicated": true`. The key is remembered as long
+as the job is there, and that is until seven days after it has finished (see [below](#what-is-deleted)).
 
 Now 20 jobs of five seconds each. Kill a worker while it's busy with some of them:
 
@@ -119,7 +120,24 @@ job is done by somebody else.
 A worker that is stopped properly loses no time. `docker stop taskrelay-worker-2` gives its jobs 20 seconds to finish,
 and puts those that don't back into the queue at once, without counting the attempt.
 
-Is everything as it should be? [scripts/verify.sql](scripts/verify.sql) asks thirteen questions, one for each thing that
+### What is deleted
+
+Finished jobs are deleted after seven days, and so are the runs of cron schedules, except the newest hundred of each.
+Dead jobs stay. Every process looks every ten minutes, and begins right after it has started. Two things follow from
+that:
+
+- **An `Idempotency-Key` is forgotten together with its job.** A client that repeats its request later than seven days
+  after the job has finished gets a second job. If your clients can be that late, keep the jobs for longer.
+- On an old database, the first process with this feature deletes everything that is too old. Switch it off before
+  the update if you want to keep it.
+
+`TASKRELAY_RETENTION_KEEP_JOBS=30d`, `TASKRELAY_RETENTION_KEEP_RUNS` and `TASKRELAY_RETENTION_ENABLED=false` change it.
+If a table of yours refers to `jobs` with a foreign key, its jobs are kept, unless you say `ON DELETE CASCADE` or `SET
+NULL`, and the log says so.
+
+### Is everything as it should be?
+
+[scripts/verify.sql](scripts/verify.sql) asks thirteen questions, one for each thing that
 must never happen, such as an effect that was applied twice or a job that got stuck. Once the jobs are done, this prints
 nothing:
 

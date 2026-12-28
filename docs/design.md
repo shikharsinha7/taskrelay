@@ -93,6 +93,10 @@ A worker never sleeps through a backoff.
 - `V5__skipped_due_times.sql` in the core (W6.2): `schedule_runs.skipped_to` and `skipped_count`. An outage of a week
   can mean 604,800 due times that are skipped, and with these two columns they are one row. The numbers are in section
   7.
+- `V6__purge.sql` in the core (W7.2): the table `purged_jobs`, in which the purge writes down how far it has come, and
+  the function `jobs_in_use`, which knows the jobs that other tables need. Why both are needed is under "Purge" in
+  section 7.
+- `V7__when_the_effects_happened.sql` in the app (W7.2): the view `effects` shows `applied_at` too, for the same reason.
 - A migration that has been committed is never edited. Changes go into a new file.
 
 **Two modules.** `taskrelay-core` is the queue: plain JDBC and SLF4J, no Spring, so any Java program can embed it. The
@@ -136,7 +140,8 @@ finds anything looks just like a healthy database.
   then the next job of the key may be. Section 6 says what is left of the promise.
 - **That a trigger absorbed by `dedupe_key` is seen.** If the job with that key is already running, it may have read the
   old data before the trigger arrived. Work that must see every change shouldn't use `dedupe_key`.
-- **An `enqueue_key` for ever.** It's remembered until the job is purged, by default 7 days after it finishes.
+- **An `enqueue_key` for ever.** It's remembered until the job is purged, by default 7 days after it finishes. A request
+  that is repeated later than that creates a second job.
 - **That nothing starts once a queue is paused.** A claim that was already on its way when the pause came may still take
   its jobs. Section 6 has the details.
 
@@ -163,7 +168,7 @@ plan; the rest came up while writing this document.
 | T-F-14 | Huge payload | `413 PAYLOAD_TOO_LARGE` above 64 KiB | – |
 | T-F-15 | Dead row versions pile up and slow the claim | Purge, per-table autovacuum settings, `fillfactor` | Claim latency, dead tuples |
 | T-F-16 | A forgotten open transaction stops vacuum from cleaning anything | `idle_in_transaction_session_timeout` ends it | Age of the oldest transaction |
-| T-F-17 | Connection pool too small: heartbeats wait and healthy jobs are reaped | Pool size = handler threads + 4 | Pool pending threads; expired leases without crashes |
+| T-F-17 | Connection pool too small: heartbeats wait and healthy jobs are reaped | Pool size = handler threads + 5 | Pool pending threads; expired leases without crashes |
 | T-F-18 | PgBouncer in transaction mode | Works by design: no session locks, no `LISTEN`. Not tested | – |
 | T-F-19 | A cron time that daylight saving skips or repeats | It runs whenever the clock on the wall shows that time: not at all on the day it's missing, and twice on the day it comes twice (section 6) | The schedule's `runs` |
 | T-F-20 | Two schedulers reach the same due time | Row locks and the slot's primary key: one fires | `taskrelay_schedule_runs_total` |
@@ -179,7 +184,7 @@ plan; the rest came up while writing this document.
 | T-F-30 | An interrupt meant for one job arrives when the thread has moved on to the next | Interrupting and finishing a job are mutually exclusive, and the interrupt flag is cleared between jobs | The wrong job fails |
 | T-F-31 | An `Idempotency-Key` comes back with a different job | `422 IDEMPOTENCY_KEY_REUSED`; nothing is enqueued | – |
 | T-F-32 | The machine is suspended (laptop lid, VM pause) | On Linux the monotonic clock stops too, so the worker's own deadline doesn't notice. The token does: its next write returns 0 rows | `taskrelay_fenced_total` |
-| T-F-33 | Purging jobs that cron slots still point to | The slot stays, its link becomes NULL. Fast only because of the index in section 3 | Purge duration |
+| T-F-33 | Purging jobs that cron slots still point to | The slot stays, its link becomes NULL. Fast only because of the index in section 3. `v_schedule_runs_linked` knows how far the purge has come, and doesn't report it | – |
 | T-F-34 | A dead job is replayed, but a newer job has taken its `dedupe_key` | The unique index refuses it (`23505`) and the job stays dead. The caller learns which job has the key; over HTTP that's `409 DEDUPE_KEY_TAKEN`. A bulk replay skips such jobs instead of failing as a whole | – |
 | T-F-35 | One odd job makes a statement that handles many jobs fail | The reaper would stop for every job. The one known way to do it, a backoff that overflows after 1,024 attempts, is closed in `retry_delay()` | Expired running jobs |
 | T-F-36 | Two producers hold transactions open and enqueue the same keys in opposite orders | A deadlock. PostgreSQL ends one of them with `40P01`; its transaction rolls back, job and business data together, and the producer retries it | Errors at the producer |
@@ -200,6 +205,9 @@ plan; the rest came up while writing this document.
 | T-F-51 | A handler ignores the interrupt at its limit, or after a lost lease | Nobody can end it. Java can't stop a thread, so its slot is lost until the handler ends by itself or the process does. The job isn't: another worker does it once the lease is over. If all slots are lost, the worker's health is `DOWN` | The log, with the place where the handler is; `/actuator/health` |
 | T-F-52 | A transactional handler hangs inside a SQL statement, at its limit or at a shutdown | The JDBC driver doesn't notice an interrupt. 2 s after it the worker closes the connection, and the handler gets an exception | The log |
 | T-F-53 | A worker is killed, or closes a handler's connection, while PostgreSQL is working on a statement of it | PostgreSQL doesn't look whether anybody is still there. The session goes on until the statement is over and keeps its row locks, and the same job waits for them at its next attempt. With `client_connection_check_interval` it looks: every 5 s in Compose. **PostgreSQL's own default is never**, so set it | Sessions in `pg_stat_activity` without a client; `log_lock_waits` |
+| T-F-54 | A finished job can't be deleted, because a table of the application refers to it, or for a reason nobody has thought of | It's left out, or the batch gets smaller until it's alone and is stepped over. All others are deleted. The next round tries again | The log, once for each reason |
+| T-F-55 | A client repeats a request after its job was purged | It creates a second job. The retention is how long an `Idempotency-Key` is good for, counted from the end of the job | Can't be noticed afterwards: the key is gone |
+| T-F-56 | An old run of a schedule is purged, and its due time comes again | Doesn't happen by itself: rows from `next_run_at` on stay, and so do those of the current second. If somebody sets `next_run_at` back by hand, further than the rows go, those due times run again | – |
 
 ## 6. API
 
@@ -412,6 +420,11 @@ in. A different type or payload: `422 IDEMPOTENCY_KEY_REUSED`, as in LedgerCore.
 this case. Returning the old job would tell the caller its new job exists when it doesn't.) A `dedupe_key` is not
 compared: it means "something for this key is already pending", and that's the answer.
 
+**A key lives as long as its job.** A job is deleted 7 days after it has finished (`taskrelay.retention.keep-jobs`), and
+its `Idempotency-Key` with it. Then the same request creates a new job, and `GET /v1/jobs/{id}` says `404` for the old
+one. So a client may repeat a request for as long as the retention is, counted from the end of the job, and no longer. A
+dead job is never deleted, and keeps its key.
+
 | HTTP | `code` | Meaning |
 |---|---|---|
 | 400 | `INVALID_REQUEST`, `INVALID_PRIORITY`, `INVALID_CRON`, `INVALID_TIMEZONE` | Bad input |
@@ -568,8 +581,10 @@ connection from beginning to end. For a plain one it holds none while the handle
 - **Scheduler:** one thread, once a second, on all schedules. The app starts one in every process, with a worker or
   without. A program that embeds the queue and wants cron starts one beside its worker: `Scheduler.start(dataSource,
   cronParser)`. More under "Cron schedules" below.
-- **Connections:** handler threads + 4 (poller, heartbeater, reaper, scheduler). The runner never holds two at once. The
-  app refuses to start a worker whose pool is smaller.
+- **Purge:** one thread, every 10 minutes, and without a rest as long as there is something to delete. The app starts
+  one in every process. More under "Purge" below.
+- **Connections:** handler threads + 5 (poller, heartbeater, reaper, scheduler, purge). The runner never holds two at
+  once. The app refuses to start a worker whose pool is smaller.
 - **Roles:** `taskrelay.worker.enabled` decides whether a process of the app runs jobs. In Compose the API doesn't, and
   two worker containers do.
 
@@ -679,15 +694,17 @@ none.
 
 **The SQL lives in one file**, `statements.sql` in the core, each statement under a name and with named parameters.
 `SqlFile` reads it, `Query` runs one of them. The file is based on the plan's checked statements. Besides `finished_at`
-(rule 7) it changes eleven things: both claims visit one priority after the other (below); a claim reads the lease
+(rule 7) it changes twelve things: both claims visit one priority after the other (below); a claim reads the lease
 length from the queue's row instead of being told; `enqueue` takes the caller's `max_attempts`; a delay is added to the
 database's clock instead of the caller's; `claim_keyed` respects a paused queue (the plan's version kept handing out
 keyed jobs); `metrics_depth` counts each status from its own partial index (the plan's version read every finished job,
-86 ms for a million of them in the build sandbox); two nodes can purge at once without waiting for each other;
-`heartbeat` fails at once on a locked row instead of waiting; the claims, the heartbeat and the reaper lock rows with
-`FOR NO KEY UPDATE` instead of `FOR UPDATE` (T-F-39); a job that is released at once keeps its `run_at`, and with it its
-place in the queue. The plan set it to now, so every deploy would have sent the jobs it interrupted, which are the long
-ones, to the end of the line. And a replay counts from the job's own budget (see "Replay" above).
+86 ms for a million of them in the build sandbox); two nodes can purge at once without waiting for each other's jobs,
+and one job that can't be deleted doesn't stop the others (see "Purge" above); the reaper repeats what a living worker
+has noted about its attempt instead of presuming it dead; `heartbeat` fails at once on a locked row instead of waiting;
+the claims, the heartbeat and the reaper lock rows with `FOR NO KEY UPDATE` instead of `FOR UPDATE` (T-F-39); a job that
+is released at once keeps its `run_at`, and with it its place in the queue. The plan set it to now, so every deploy
+would have sent the jobs it interrupted, which are the long ones, to the end of the line. And a replay counts from the
+job's own budget (see "Replay" above).
 
 **One priority after the other.** The claim index is ordered by queue, priority, `run_at` and id. The plan's claim read
 it from the top until it had enough ready jobs, and that has a trap. When a type of job with a high priority fails, all
@@ -815,6 +832,60 @@ Counting stops at a million, which is 11 days. Beyond that `skipped_count` is NU
 
 *If `next_run_at` is moved back by hand,* what has run doesn't run again, because the rows are still there. If it's set
 to a time that isn't a due time of the expression, the next one that is counts.
+
+**Purge.** Finished jobs are deleted after 7 days, with their attempts. So are the runs of schedules, and the rows of
+workers that nobody has heard of for a day. Every process does it, and none is the leader: two that look at the same
+moment step over each other's rows. It can be switched off (`taskrelay.retention.enabled`). Dead jobs are never purged.
+They wait for somebody who looks at them.
+
+*It keeps up.* The plan deleted 5,000 jobs every ten minutes. That's 8 per second, and in its last chaos run the queue
+did 240 per second. Here a round goes on at once after each full batch, until nothing is left. Each batch is one short
+transaction.
+
+*The first round on an old database* begins as soon as the process has started, and deletes everything that's too old by
+then. In the build sandbox that was a million jobs in 25 s, on two cores, while four clients went on enqueuing, claiming
+and completing. In the minute in which it happened they did 965 jobs per second instead of 1,200 to 1,300, and of their
+claims the slowest hundredth took 5 ms instead of 3. Whoever wants to keep the old jobs has to switch the purge off
+before the update.
+
+*A job that can't be deleted.* If a table of the application refers to `jobs` and says nothing about deletion,
+PostgreSQL refuses to delete a job that is in it, and because a batch is one statement, it refuses the whole batch. The
+plan's purge would then have failed at the same batch for ever, and nobody would have noticed before the disk was full.
+This is no odd case: with `payments.job_id REFERENCES jobs`, it's every job that was ever paid for. So:
+
+- *What other tables need is known before.* The function `jobs_in_use` asks PostgreSQL's catalog for foreign keys of
+  this kind and looks into those tables. Such jobs are left out. Without such a table it takes a millisecond per batch.
+- *Whatever else goes wrong* makes the batch smaller: half of it, a quarter, until the job that is to blame is alone.
+  Then it's stepped over, and the batches grow again. That covers a trigger that refuses, a row that somebody has
+  locked, and a batch that takes longer than the 5 s of a statement.
+- *A round deals with each job once.* The next batch begins after the last job of the one before, whether that was
+  deleted or not. A thousand refusals end the round, because each costs a statement that fails.
+- *Somebody can see it.* The log says how many jobs are kept and why, once for each reason.
+
+A foreign key with `ON DELETE CASCADE` or `SET NULL` needs an index on its column. Without one PostgreSQL reads the
+whole table for each job it deletes.
+
+*Dead jobs are in the way, but only once.* The index for the purge, `jobs_finished_idx`, also has the dead jobs. With
+300,000 old ones a look at the index takes 34 to 48 ms, because it reads them all before it finds a job to delete. Once
+per round that's nothing. Once per batch it would have been a third of the work, and because each batch begins after the
+one before, it isn't. An index without the dead jobs would save those milliseconds every ten minutes, and building it
+would hold up every enqueue and every claim meanwhile. It isn't worth a migration.
+
+*Runs of schedules.* The row is what keeps a due time from firing twice, so an old one may only go if its due time can't
+come again: it has to be before `next_run_at`, and before the current second, in which somebody may just have triggered
+the schedule by hand. Each schedule keeps its newest hundred rows, whatever their age, or a monthly one would have no
+history. A gap counts from its last due time. No index is needed. Within a schedule the primary key is in the order of
+time, so the purge goes from schedule to schedule: 14 ms for 5,000 rows, and 58 ms for a thousand schedules with nothing
+to delete. One thing changes for somebody who sets `next_run_at` back by hand. What has run doesn't run again, but only
+as far back as the rows go.
+
+*The queries have to know about it.* A job that was purged and one that got lost look the same: they aren't there. Until
+W7.2 `v_effect_without_success` would have reported every purged job, and `v_schedule_runs_linked` looked at the last
+day only, and believed that no job is purged sooner. So the purge writes into `purged_jobs`, in the same statement that
+deletes the jobs, when the newest of them had finished. Nothing that finished later was purged. If the job of a later
+effect is missing, or that of a later slot, it's reported. That's stricter than before: a slot of three days ago that
+has lost its job is noticed now, and if nothing was ever purged, every missing job is. What the queries can't see is a
+job that got lost and would have been purged by now anyway.
 
 **Deleting a schedule** deletes the record of its runs with it (a foreign key refuses it otherwise). The jobs it created
 stay. A schedule that fires every second has 86,400 runs a day, and after some months they can't be deleted within the 5
@@ -945,7 +1016,8 @@ and long everywhere else, so a slow machine can't expire one by accident.
    number and not only at the highest: the plan's version accepted attempts numbered 0 and 2. And there is a twelfth
    query, `v_enqueue_key_unique`, for the half of T-INV-6 that had none. A thirteenth, `v_overdue_schedules`, came with
    the scheduler (W6.2). The tests run the same file as psql. Each test
-   damages a database of its own and expects one query to notice and the others not to.
+   damages a database of its own and expects one query to notice and the others not to. Since W7.2 the healthy database
+   that they start from has a purged job in it, with its effect and its slot.
 8. **Mutants**, in `src/test` only (W4.2). Eleven broken copies of statements.sql, each with one mistake. `MutantsTest`
    runs the real tests against each copy, unchanged, and checks this table cell by cell: which layer notices, by which
    test and with which complaint, and which layer doesn't.
@@ -989,8 +1061,6 @@ and long everywhere else, so a slow machine can't expire one by accident.
   at most with its defaults. It was like that before the claim was changed in week 5 too. A table that keeps its
   finished jobs for a week isn't small, so this is about the first minutes of a new installation. Week 8 looks at it
   together with autovacuum's settings.
-- **Slots are never purged.** A schedule that fires every second writes 86,400 rows a day. Week 7 decides whether the
-  purge takes old slots as well as old jobs.
 - **How often to heartbeat.** A third of the lease allows two failures in a row. Every heartbeat is a write to an
   indexed column; week 8 looks at what that costs.
 - **Polling or `LISTEN/NOTIFY`.** Polling is always correct and adds up to a second when idle. A wake-up on top of it is

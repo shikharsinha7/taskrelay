@@ -62,10 +62,12 @@ HAVING count(e.job_id) <> 1;
 
 -- name: v_effect_without_success
 -- T-INV-8: no effect without a job that succeeded. For transactional handlers this holds at any moment, for the others at
--- rest. Purging a job doesn't remove its effect, so a purged job shows up here as well.
+-- rest. An effect stays when its job is purged. But the purge writes down how far it has come: no job that finished after newest_finished_at
+-- was purged, and an effect is older than the end of its job. So if the effect is newer than that, its job wasn't purged, it's missing.
 SELECT 'v_effect_without_success' AS violated, e.job_id, j.type, j.status
 FROM effects e LEFT JOIN jobs j ON j.id = e.job_id
-WHERE j.status IS DISTINCT FROM 'succeeded';
+WHERE j.status <> 'succeeded'
+   OR (j.id IS NULL AND e.applied_at > (SELECT COALESCE(max(newest_finished_at), '-infinity') FROM purged_jobs));
 
 -- name: v_dead_have_reason
 -- T-INV-10: a dead job says why it died, and when.
@@ -91,9 +93,11 @@ FROM jobs WHERE serialization_key IS NOT NULL AND status = 'running'
 GROUP BY queue, serialization_key HAVING count(*) > 1;
 
 -- name: v_schedule_runs_linked
--- T-INV-11: a slot that says ENQUEUED has its job. Purging old jobs removes the link, so only the last day counts.
+-- T-INV-11: a slot that says ENQUEUED has its job. Purging the job removes the link, and then the slot is older than the newest job that was
+-- purged, as above. A job that somebody has deleted by hand shows up here and in v_effect_without_success, and it should.
 SELECT 'v_schedule_runs_linked' AS violated, schedule_id, scheduled_for
-FROM schedule_runs WHERE outcome = 'ENQUEUED' AND job_id IS NULL AND created_at > now() - interval '1 day';
+FROM schedule_runs
+WHERE outcome = 'ENQUEUED' AND job_id IS NULL AND created_at > (SELECT COALESCE(max(newest_finished_at), '-infinity') FROM purged_jobs);
 
 -- name: v_overdue_schedules
 -- T-INV-13: a schedule that is due is dealt with soon. If this returns rows, no scheduler is running, or it can't keep up, or something is

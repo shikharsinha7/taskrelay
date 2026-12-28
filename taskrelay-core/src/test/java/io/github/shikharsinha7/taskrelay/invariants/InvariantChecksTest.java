@@ -36,12 +36,12 @@ class InvariantChecksTest {
     @AutoClose
     private TestQueue queue;
 
-    /** Everybody has finished: succeeded at once, or after a failure, a crash, a shutdown or a replay; dead; cancelled. */
+    /** Everybody has finished: succeeded at once, or after a failure, a crash, a shutdown or a replay; dead; cancelled; and one is purged. */
     @BeforeEach
     void aDatabaseAtRest() throws SQLException {
         database = TestDatabase.createMigrated();
         queue = TestQueue.create(database);
-        queue.execute("CREATE TABLE effects (job_id BIGINT NOT NULL)");
+        queue.execute("CREATE TABLE effects (job_id BIGINT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())");
 
         succeeds(claim("simple", Map.of("dedupe_key", "d", "enqueue_key", "e1", "serialization_key", "s")));
         succeeds(claim("simple_again", Map.of("dedupe_key", "d", "enqueue_key", "e2", "serialization_key", "s")));
@@ -69,13 +69,17 @@ class InvariantChecksTest {
         long cancelled = queue.enqueue(Map.of("type", "cancelled"));
         queue.execute("UPDATE jobs SET status = 'cancelled', finished_at = now() WHERE id = ?", cancelled);
 
+        succeeds(claim("purged", Map.of()));
+        damage("UPDATE effects SET applied_at = now() - interval '8 days' WHERE job_id = {purged}",
+                "UPDATE jobs SET finished_at = now() - interval '8 days' + interval '1 second' WHERE id = {purged}");
         succeeds(claim("scheduled", Map.of()));
         damage("INSERT INTO schedules (name, cron_expr, queue, job_type, next_run_at)"
                 + " SELECT 'nightly', '0 0 2 * * *', name, 'scheduled', now() FROM queues");
         damage("INSERT INTO schedule_runs (schedule_id, scheduled_for, outcome, job_id, created_at, skipped_to)"
                 + " SELECT id, slot, outcome, job, at, skipped_to FROM schedules, (VALUES (now(), 'ENQUEUED', {scheduled}, now(), NULL),"
                 + " (now() - interval '1 hour', 'SKIPPED_MISSED', NULL, now(), now()),"
-                + " (now() - interval '2 days', 'ENQUEUED', NULL, now() - interval '2 days', NULL)) runs (slot, outcome, job, at, skipped_to)");
+                + " (now() - interval '8 days', 'ENQUEUED', {purged}, now() - interval '8 days', NULL)) runs (slot, outcome, job, at, skipped_to)");
+        purge();
         damage("INSERT INTO schedules (name, cron_expr, queue, job_type, next_run_at, enabled)"
                 + " SELECT 'switched off', '0 0 2 * * *', name, 'scheduled', now() - interval '1 year', FALSE FROM queues");
     }
@@ -93,6 +97,11 @@ class InvariantChecksTest {
             other.enqueue(keys);
             assertThat(other.claimKeyed("w")).isPresent();
         }
+    }
+
+    private void purge() throws SQLException {
+        Long[] old = {queue.row("SELECT id FROM jobs WHERE type = 'purged'").number("id")};
+        assertThat(queue.sql("purge_finished").set("ids", old).set("keep_seconds", 7 * 86_400).first(row -> row.getInt("deleted"))).contains(1);
     }
 
     @Test
@@ -175,6 +184,13 @@ class InvariantChecksTest {
                     "INSERT INTO effects VALUES ({running})"),
             atRest("v_effect_without_success", "work for a job that doesn't exist",
                     "INSERT INTO effects VALUES (-1)"),
+            atRest("v_effect_without_success", "the job is gone, and no job that finished so late was purged",
+                    "DELETE FROM jobs WHERE id = {simple}"),
+            atRest("v_effect_without_success", "a job of three days ago is gone, and only older ones were purged",
+                    "UPDATE effects SET applied_at = now() - interval '3 days' WHERE job_id = {simple}",
+                    "DELETE FROM jobs WHERE id = {simple}"),
+            atRest("v_effect_without_success", "a job of long ago is gone, and none was ever purged",
+                    "DELETE FROM purged_jobs", "DELETE FROM schedule_runs WHERE outcome = 'ENQUEUED' AND job_id IS NULL"),
 
             atRest("v_dead_have_reason", "dead without a reason",
                     "ALTER TABLE jobs DROP CONSTRAINT jobs_dead_has_error",
@@ -200,6 +216,10 @@ class InvariantChecksTest {
 
             atRest("v_schedule_runs_linked", "a slot without its job",
                     "UPDATE schedule_runs SET job_id = NULL WHERE job_id = {scheduled}"),
+            atRest("v_schedule_runs_linked", "a slot of three days ago without its job, and only older ones were purged",
+                    "UPDATE schedule_runs SET job_id = NULL, created_at = now() - interval '3 days' WHERE job_id = {scheduled}"),
+            atRest("v_schedule_runs_linked", "a slot of long ago without its job, and none was ever purged",
+                    "DELETE FROM purged_jobs", "DELETE FROM effects WHERE applied_at < now() - interval '1 day'"),
 
             atRest("v_overdue_schedules", "a schedule that was due 31 seconds ago, and no scheduler came",
                     "UPDATE schedules SET next_run_at = now() - interval '31 seconds' WHERE enabled"));

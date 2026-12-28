@@ -214,7 +214,7 @@ class SerializationKeyTest {
     }
 
     private Map<String, List<Row>> violations() throws SQLException {
-        queue.execute("CREATE TABLE effects (job_id BIGINT)"); // two of the queries look for it
+        queue.execute("CREATE TABLE effects (job_id BIGINT, applied_at TIMESTAMPTZ)"); // two of the queries look for it
         try (Connection connection = database.connect()) {
             return InvariantChecks.violations(connection);
         }

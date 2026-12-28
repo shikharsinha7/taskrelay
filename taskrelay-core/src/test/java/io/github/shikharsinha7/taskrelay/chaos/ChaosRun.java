@@ -117,7 +117,7 @@ final class ChaosRun {
                 Reaper _ = Reaper.start(database.dataSource(), Duration.ofMillis(200))) {
             queue.execute("CREATE TABLE counts (key TEXT PRIMARY KEY, jobs INT NOT NULL)");
             queue.execute("INSERT INTO counts SELECT 'key-' || n, 0 FROM generate_series(1, ?) AS n", keys);
-            queue.execute("CREATE TABLE effects (job_id BIGINT NOT NULL" + switch (kind) {
+            queue.execute("CREATE TABLE effects (applied_at TIMESTAMPTZ NOT NULL DEFAULT now(), job_id BIGINT NOT NULL" + switch (kind) {
                 case TRANSACTIONAL -> " REFERENCES jobs (id))"; // so an open transaction has a hold on its job's row
                 case PLAIN -> ")";
                 case IDEMPOTENT -> " PRIMARY KEY)";

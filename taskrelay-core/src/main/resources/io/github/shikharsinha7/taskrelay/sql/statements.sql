@@ -285,14 +285,60 @@ WHERE id > :after_id AND (:queue::text IS NULL OR queue = :queue)
   AND (:status::text IS NULL OR status = :status) AND (:type::text IS NULL OR type = :type)
 ORDER BY id LIMIT :limit;
 
+-- name: find_finished
+-- The purge, part 1: the next old jobs, the oldest first. Never dead ones. It begins after the last one of the batch before, so that jobs which
+-- can't be deleted, and old dead ones, are read once in a round and not once in a batch.
+SELECT id, finished_at FROM jobs
+WHERE status IN ('succeeded', 'cancelled') AND finished_at < now() - make_interval(secs => :keep_seconds)
+  AND (finished_at, id) > (COALESCE(:after::timestamptz, '-infinity'), :after_id)
+ORDER BY finished_at, id
+LIMIT :limit;
+
 -- name: purge_finished
--- Delete old jobs, never dead ones. Attempts go with them; a cron slot stays and loses its link. SKIP LOCKED lets two
--- nodes purge at once without one waiting for the other.
-DELETE FROM jobs WHERE id IN (
+-- Part 2: delete them. Attempts go with them; a cron slot stays and loses its link. What another table needs is left out (V6), because one such job
+-- would make the whole statement fail. SKIP LOCKED lets two nodes purge at once without one waiting for the other.
+-- purged_jobs is written in the same statement, so there is never a job missing that it doesn't know of.
+WITH used AS (
+  SELECT job_id, used_by FROM jobs_in_use(:ids)
+), old AS (
   SELECT id FROM jobs
-  WHERE status IN ('succeeded', 'cancelled') AND finished_at < now() - make_interval(days => :days)
-  ORDER BY finished_at LIMIT :limit
-  FOR UPDATE SKIP LOCKED);
+  WHERE id = ANY (:ids) AND status IN ('succeeded', 'cancelled') AND finished_at < now() - make_interval(secs => :keep_seconds)
+    AND id NOT IN (SELECT job_id FROM used)
+  FOR UPDATE SKIP LOCKED
+), gone AS (
+  DELETE FROM jobs j USING old o WHERE j.id = o.id RETURNING j.finished_at
+), written AS (
+  INSERT INTO purged_jobs AS p (day, jobs, newest_finished_at)
+  SELECT (now() AT TIME ZONE 'UTC')::date, count(*), max(finished_at) FROM gone HAVING count(*) > 0
+  ON CONFLICT (day) DO UPDATE SET jobs = p.jobs + EXCLUDED.jobs,
+                                  newest_finished_at = GREATEST(p.newest_finished_at, EXCLUDED.newest_finished_at)
+)
+SELECT (SELECT count(*) FROM gone) AS deleted, (SELECT count(DISTINCT job_id) FROM used) AS in_use,
+       (SELECT string_agg(DISTINCT used_by, ', ') FROM used) AS used_by;
+
+-- name: purge_runs
+-- Old rows of schedule_runs, schedule by schedule, the oldest first. A row is what keeps a due time from being dealt with twice, so it stays
+-- as long as that can happen: if it isn't before next_run_at, or if it's from the second we're in, which somebody may have triggered by hand.
+-- Each schedule keeps its :newest rows whatever their age. A gap is as old as its last due time.
+-- There is no index by age, and it needs none: within a schedule the primary key is in the order of time.
+WITH old AS (
+  SELECT old_runs.schedule_id, old_runs.scheduled_for
+  FROM schedules s CROSS JOIN LATERAL (
+    SELECT r.schedule_id, r.scheduled_for
+    FROM schedule_runs r, LEAST(now() - make_interval(secs => :keep_seconds), s.next_run_at, date_trunc('second', now())) AS ends
+    WHERE r.schedule_id = s.id AND r.scheduled_for < ends AND COALESCE(r.skipped_to, r.scheduled_for) < ends
+      AND r.scheduled_for < (SELECT n.scheduled_for FROM schedule_runs n WHERE n.schedule_id = s.id
+                             ORDER BY n.scheduled_for DESC OFFSET :newest - 1 LIMIT 1)
+    ORDER BY r.scheduled_for
+    LIMIT :limit
+    FOR UPDATE OF r SKIP LOCKED) old_runs
+  LIMIT :limit
+)
+DELETE FROM schedule_runs r USING old o WHERE r.schedule_id = o.schedule_id AND r.scheduled_for = o.scheduled_for;
+
+-- name: purge_workers
+-- "workers" is for dashboards only. A worker that comes back after all writes a new row.
+DELETE FROM workers WHERE last_heartbeat_at < now() - make_interval(secs => :keep_seconds);
 
 -- name: metrics_depth
 -- One count per status, each from its own partial index. The obvious "WHERE status IN (...) GROUP BY" reads every

@@ -38,7 +38,7 @@ class MigrationTest {
     void everyMigrationIsAppliedAndNothingIsPending() {
         var info = database.flyway().info();
 
-        assertThat(info.applied()).extracting(migration -> migration.getVersion().getVersion()).containsExactly("1", "3", "5"); // 2 and 4 are the app's
+        assertThat(info.applied()).extracting(migration -> migration.getVersion().getVersion()).containsExactly("1", "3", "5", "6"); // 2, 4 and 7 are the app's
         assertThat(info.applied()).noneMatch(migration -> migration.getState().isFailed());
         assertThat(info.pending()).isEmpty();
     }
@@ -70,7 +70,7 @@ class MigrationTest {
                 WHERE table_schema = 'public' AND table_name <> 'flyway_schema_history'
                 """))
                 .containsExactlyInAnyOrder(
-                        "queues", "jobs", "job_attempts", "workers", "schedules", "schedule_runs");
+                        "queues", "jobs", "job_attempts", "workers", "schedules", "schedule_runs", "purged_jobs");
     }
 
     @Test

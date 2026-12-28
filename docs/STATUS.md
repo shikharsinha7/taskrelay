@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W7.1 (a handler that hangs)   Last updated: 2026-12-26
+Project: TaskRelay   Step: W7.2 (retention)   Last updated: 2026-12-26
 
 ## Checkpoint gates
 
@@ -54,8 +54,8 @@ Project: TaskRelay   Step: W7.1 (a handler that hangs)   Last updated: 2026-12-2
 | W6.4 | `test(schedule): three competing schedulers never double-fire a slot` | done |
 | W6.5 | `test(schedule): DST cases with the observed behaviour written down` | done |
 | W7.1 | `feat(worker): max_runtime ends a handler that hangs` | done |
-| W7.2 | `feat(retention): batched purge of finished jobs and old slots` | next |
-| W7.3 | `feat(obs): Micrometer metrics for queues, workers, cron and the purge` | |
+| W7.2 | `feat(retention): batched purge of finished jobs and old slots` | done |
+| W7.3 | `feat(obs): Micrometer metrics for queues, workers, cron and the purge` | next |
 | W7.4 | `feat(obs): Prometheus and a Grafana dashboard in Compose` | |
 | W7.5 | `perf(queue): list the queues without compiling the plan every time` (not in the plan) | |
 | W8 | benchmarks, bloat experiment, README and docs; tag `v1.0` | |
@@ -254,12 +254,18 @@ Project: TaskRelay   Step: W7.1 (a handler that hangs)   Last updated: 2026-12-2
 | 2026-12-26 | Build sandbox | W7.1: `./mvnw verify` in a clean folder with an empty Maven cache | 753 tests green (563 in the core, 190 in the app) in 6 min 13 s |
 | 2026-12-26 | Build sandbox | W7.1: 42 mutants (the limit, what the first reason for an interrupt is, the note for the reaper, the closed connection, stuck slots, the reaper's statement) | 42 of 42 caught. Three survived at first, one more made the tests hang, and that isn't caught either. The tests are better now, and they end |
 | 2026-12-26 | Build sandbox | W7.1: `MutantsTest` after new tests had been added in front of an old one | red, because it expected the text "1 dead" and the job had number 4 now. It doesn't look at the number any more |
+| 2026-12-26 | Build sandbox | W7.2: the plan's purge, with a table that has a foreign key to one of 5,000 old jobs, without `ON DELETE` | The whole batch fails, and every later one too, because it begins with the same jobs. Nothing is ever deleted again. Now those jobs are found first and left out, and whatever else is refused is stepped over |
+| 2026-12-26 | Build sandbox | W7.2: `verify.sql` after a purge, as it was | `v_effect_without_success` reported every purged job. It compares with what the purge has written down now (V6), and with the time of the effect (V7) |
+| 2026-12-26 | Build sandbox | W7.2: deleting 997,340 old jobs, while four clients enqueue, claim and complete | 25.3 s. A batch of 5,000 takes 0.12 s. The clients did 965 jobs/s meanwhile, and 1,176 to 1,318 jobs/s without a purge. A claim's p99 was 5.1 ms instead of 3.2 ms |
+| 2026-12-26 | Build sandbox | W7.2: looking for old jobs among 300,000 dead ones | 34 to 62 ms from the beginning, 3 ms from where the last batch has stopped. It's from the beginning once in ten minutes, so there's no new index for it |
+| 2026-12-26 | Build sandbox | W7.2: runs of schedules | 14 ms for 5,000 old ones, and 58 ms to find out that 1,000 schedules have none |
+| 2026-12-26 | Build sandbox | W7.2: `./mvnw verify` in a clean folder with an empty Maven cache | 778 tests green (586 in the core, 192 in the app) in 6 min 9 s |
+| 2026-12-26 | Build sandbox | W7.2: 67 mutants (27 of the purge, 34 of its statements and V6, 6 of `verify.sql`) | 67 of 67 caught. Nobody had tested at first that a batch gets larger again after a refusal, what an error does that isn't about a job, and a job that somebody has locked |
 
 ## This step
 
-Done:      A type of job can have a limit. A handler that runs for longer is interrupted, its job fails with the real reason and runs again. If it hangs
-           in SQL, its connection is closed. If nothing helps, its slot is lost, and that can be seen.
-Next:      W7.2: the purge.
+Done:      Finished jobs are deleted after seven days, old runs of schedules too, and `verify.sql` can still tell a purged job from a lost one.
+Next:      W7.3: metrics.
 Blocked:   Nothing.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
            concurrency limits per type, LedgerCore's webhooks on TaskRelay).

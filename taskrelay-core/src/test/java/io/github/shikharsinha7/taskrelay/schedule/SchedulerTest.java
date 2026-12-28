@@ -119,7 +119,7 @@ class SchedulerTest {
 
         assertThat(queue.slots(healthy)).hasSize(1);
         assertThat(jobs()).isEqualTo(1);
-        queue.execute("CREATE TABLE effects (job_id BIGINT)"); // verify.sql looks at it
+        queue.execute("CREATE TABLE effects (job_id BIGINT, applied_at TIMESTAMPTZ)"); // verify.sql looks at it
         broken.forEach((why, schedule) -> assertThat(slotsOf(schedule)).as(why).isEmpty());
         try (Connection connection = database.connect()) {
             assertThat(InvariantChecks.violations(connection).get("v_overdue_schedules")).extracting(row -> row.number("id"))

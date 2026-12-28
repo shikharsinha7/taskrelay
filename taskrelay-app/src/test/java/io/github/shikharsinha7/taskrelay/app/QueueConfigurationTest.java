@@ -96,6 +96,26 @@ class QueueConfigurationTest {
         }
     }
 
+    /** The first round begins at once. And whoever wants to keep everything can. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void everyProcessDeletesOldJobsUnlessThatIsSwitchedOff(boolean worker) {
+        database.flyway().migrate();
+        jdbc.sql("""
+                INSERT INTO jobs (queue, type, status, finished_at, last_error) VALUES
+                       ('default', 'effect', 'succeeded', now() - interval '8 days', NULL),
+                       ('default', 'effect', 'succeeded', now() - interval '6 days', NULL),
+                       ('default', 'effect', 'dead', now() - interval '1 year', 'x')""").update();
+        try (ConfigurableApplicationContext _ = start("--taskrelay.worker.enabled=" + worker, "--taskrelay.retention.enabled=false")) {
+            assertThat(jdbc.sql("SELECT count(*) FROM jobs").query(Long.class).single()).isEqualTo(3);
+        }
+
+        try (ConfigurableApplicationContext _ = start("--taskrelay.worker.enabled=" + worker)) {
+            await().untilAsserted(() -> assertThat(jdbc.sql("SELECT status FROM jobs ORDER BY status").query(String.class).list())
+                    .containsExactly("dead", "succeeded"));
+        }
+    }
+
     /**
      * With every slot lost the process answers and does nothing. Compose and Kubernetes ask /actuator/health, so that's where it has to show. That a
      * worker counts the slots it has lost is tested in the core.
@@ -157,8 +177,8 @@ class QueueConfigurationTest {
         assertThatExceptionOfType(Exception.class)
                 .isThrownBy(() -> start("--taskrelay.worker.enabled=true", "--taskrelay.worker.slots=6"))
                 .havingRootCause()
-                .withMessageContaining("needs a pool of 10 connections")
-                .withMessageContaining("is 9");
+                .withMessageContaining("needs a pool of 11 connections")
+                .withMessageContaining("is 10");
     }
 
     private String status(long id) {

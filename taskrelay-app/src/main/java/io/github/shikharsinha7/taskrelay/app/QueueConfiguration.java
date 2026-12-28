@@ -2,6 +2,7 @@ package io.github.shikharsinha7.taskrelay.app;
 
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.shikharsinha7.taskrelay.app.demo.DemoHandlers;
+import io.github.shikharsinha7.taskrelay.background.Purge;
 import io.github.shikharsinha7.taskrelay.background.Reaper;
 import io.github.shikharsinha7.taskrelay.schedule.CronParser;
 import io.github.shikharsinha7.taskrelay.schedule.Scheduler;
@@ -14,15 +15,16 @@ import org.springframework.context.annotation.Configuration;
 
 /**
  * The role of this process. With {@code taskrelay.worker.enabled} it runs jobs, otherwise it answers the API. Both take
- * back the jobs of workers that went silent, and both turn the due times of cron schedules into jobs. When the process is asked to stop (SIGTERM), Spring closes the worker, and that
- * happens before it closes the connection pool, which the worker needs to give unfinished jobs back.
+ * back the jobs of workers that went silent, both turn the due times of cron schedules into jobs, and both delete what is old. When the
+ * process is asked to stop (SIGTERM), Spring closes the worker, and that happens before it closes the connection pool, which the worker needs to
+ * give unfinished jobs back.
  */
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(QueueProperties.class)
 class QueueConfiguration {
 
-    /** Connections a worker needs besides one per slot: the poller, the heartbeater, the reaper and the cron scheduler. */
-    private static final int OTHER_CONNECTIONS = 4;
+    /** Connections a worker needs besides one per slot: the poller, the heartbeater, the reaper, the cron scheduler and the purge. */
+    private static final int OTHER_CONNECTIONS = 5;
 
     @Bean
     DemoHandlers handlers(HikariDataSource pool) {
@@ -71,5 +73,14 @@ class QueueConfiguration {
     @DependsOnDatabaseInitialization
     Scheduler scheduler(HikariDataSource pool, CronParser cron) {
         return Scheduler.start(pool, cron);
+    }
+
+    /** In every process too. The first round begins at once. */
+    @Bean
+    @DependsOnDatabaseInitialization
+    @ConditionalOnBooleanProperty("taskrelay.retention.enabled")
+    Purge purge(HikariDataSource pool, QueueProperties properties) {
+        QueueProperties.RetentionProperties settings = properties.retention();
+        return Purge.start(pool, settings.keepJobs(), settings.keepRuns(), settings.every());
     }
 }
