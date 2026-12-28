@@ -7,10 +7,10 @@ effect applied exactly once.
 [![ci](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml/badge.svg)](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml)
 [![nightly chaos](https://github.com/shikharsinha7/taskrelay/actions/workflows/nightly.yml/badge.svg)](https://github.com/shikharsinha7/taskrelay/actions/workflows/nightly.yml)
 
-**Status: after `v0.1-core`, on the way to `v1.0`.** The queue works, and so does cron. The metrics and the
-benchmarks are still to come. On my laptop, `scripts/chaos.sh` killed a busy worker container with `SIGKILL` 20 times
-while four of them worked through 100,000 jobs. Afterwards no job was missing or stuck, and no effect was applied twice
-([the numbers](#kill-it-at-random)).
+**Status: after `v0.1-core`, on the way to `v1.0`.** The queue works, and so does cron. It counts what it does. The
+dashboard and the benchmarks are still to come. On my laptop, `scripts/chaos.sh` killed a busy worker container with
+`SIGKILL` 20 times while four of them worked through 100,000 jobs. Afterwards no job was missing or stuck, and no effect
+was applied twice ([the numbers](#kill-it-at-random)).
 
 Workers claim jobs, run them, keep their leases alive, retry failures, take over the jobs of a worker that died, and
 hand unfinished jobs back when they are shut down. Jobs can be enqueued, looked at, cancelled and replayed over HTTP,
@@ -21,6 +21,7 @@ the middle of their jobs, and eleven broken copies of the SQL have to be caught 
 [docs/STATUS.md](docs/STATUS.md) says where the project is, and [docs/design.md](docs/design.md) is the design it
 follows. [docs/invariants.md](docs/invariants.md) lists what it guarantees, with the test behind each guarantee, and
 [docs/failure-modes.md](docs/failure-modes.md) what can go wrong and what happens then.
+[docs/metrics.md](docs/metrics.md) has every metric, and the one to be woken up by.
 
 ## Run it
 
@@ -144,6 +145,15 @@ nothing:
 ```
 docker compose exec -T postgres psql -U relay_owner -d taskrelay -At < scripts/verify.sql
 ```
+
+### Metrics
+
+Every process has them at `/actuator/prometheus`, the API at `localhost:8080/actuator/prometheus`. A worker counts what
+it does: claims, attempts and how they end, how long jobs wait and run, expired leases, writes that were refused. The
+API's process also reports what only the database knows, such as how many jobs a queue has and how long the oldest has
+been waiting. No token is needed, so don't let a proxy pass on `/actuator` to the outside.
+
+If you alert on one thing, take `taskrelay_oldest_ready_age_seconds`. [docs/metrics.md](docs/metrics.md) says why.
 
 ## Kill it at random
 

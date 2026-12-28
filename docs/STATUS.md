@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W7.2 (retention)   Last updated: 2026-12-26
+Project: TaskRelay   Step: W7.3 (metrics)   Last updated: 2026-12-27
 
 ## Checkpoint gates
 
@@ -55,8 +55,8 @@ Project: TaskRelay   Step: W7.2 (retention)   Last updated: 2026-12-26
 | W6.5 | `test(schedule): DST cases with the observed behaviour written down` | done |
 | W7.1 | `feat(worker): max_runtime ends a handler that hangs` | done |
 | W7.2 | `feat(retention): batched purge of finished jobs and old slots` | done |
-| W7.3 | `feat(obs): Micrometer metrics for queues, workers, cron and the purge` | next |
-| W7.4 | `feat(obs): Prometheus and a Grafana dashboard in Compose` | |
+| W7.3 | `feat(obs): Micrometer metrics for queues, workers, cron and the purge` | done |
+| W7.4 | `feat(obs): Prometheus and a Grafana dashboard in Compose` | next |
 | W7.5 | `perf(queue): list the queues without compiling the plan every time` (not in the plan) | |
 | W8 | benchmarks, bloat experiment, README and docs; tag `v1.0` | |
 
@@ -261,11 +261,19 @@ Project: TaskRelay   Step: W7.2 (retention)   Last updated: 2026-12-26
 | 2026-12-26 | Build sandbox | W7.2: runs of schedules | 14 ms for 5,000 old ones, and 58 ms to find out that 1,000 schedules have none |
 | 2026-12-26 | Build sandbox | W7.2: `./mvnw verify` in a clean folder with an empty Maven cache | 778 tests green (586 in the core, 192 in the app) in 6 min 9 s |
 | 2026-12-26 | Build sandbox | W7.2: 67 mutants (27 of the purge, 34 of its statements and V6, 6 of `verify.sql`) | 67 of 67 caught. Nobody had tested at first that a batch gets larger again after a refusal, what an error does that isn't about a job, and a job that somebody has locked |
+| 2026-12-26 | Build sandbox | W7.3: the plan's `metrics_oldest_ready` with 1.3 million jobs and nothing waiting | 53 to 90 ms, because it reads the whole table. In `metrics_queues` finding the oldest takes about 2 ms with 22 queues. Counting takes longer: 83 ms for the whole statement with 200,000 jobs waiting and 300,000 dead ones |
+| 2026-12-26 | Build sandbox | W7.3: 60,000 jobs that do nothing, two workers, no kills, the code of W6.5 and the new one in turns, three times each | PostgreSQL used 47.8 s of CPU time before and 52.0 s after, and it took 36.2 s and 38.8 s. The reason was `metrics_queues`: 0.5 to 1 s for each look, nearly all of it to compile the plan to machine code, because PostgreSQL guessed that there were a thousand queues. On the database that I had measured before, the tables had been analyzed, and there it didn't happen |
+| 2026-12-26 | Build sandbox | W7.3: the same after that was fixed (`without_jit`) | 44.5 s and 45.3 s of CPU time, and it took 33.8 s and 34.3 s. That's within what two runs of the same code differ |
+| 2026-12-26 | Build sandbox | W7.3: the CPU time of one worker from its start through its first 2,500 jobs, five times each in turns: the code of W6.5, the first version of the counters, the last one | 12.2 s, 13.3 s and 12.7 s. Until it's ready: 8.6 s, 9.1 s and 9.1 s. For the jobs: 3.7 s, 4.2 s and 3.5 s. So counting costs nothing any more, and what is left is the start |
+| 2026-12-27 | Build sandbox | W7.3: one heartbeat that failed, seen on the finished dashboard while nothing was wrong | It had met the job's own completion, which had the row locked. Such a job is off the list of heartbeats already, so it isn't counted and not logged as a failure any more |
+| 2026-12-27 | Build sandbox | W7.3: `./mvnw verify` in a clean folder with an empty Maven cache | 813 tests green (610 in the core, 203 in the app) in 6 min 37 s |
+| 2026-12-26 | Build sandbox | W7.3: the counters of an API process and a worker compared with the database, after jobs that succeeded, failed, died, ran into their limit or had an unknown type, a run of a schedule and one that was triggered | equal, every one of them (`ScrapeTest`) |
+| 2026-12-26 | Build sandbox | W7.3: 85 mutants (16 of the statements, 42 of what the core tells and when, 27 of the app's metrics) | 85 of 85 caught. Six survived at first, among them a heartbeat that is refused and isn't counted, and a gap in a schedule that is counted although its transaction was rolled back. Two more survived because the code did the same thing twice; it does it once now |
 
 ## This step
 
-Done:      Finished jobs are deleted after seven days, old runs of schedules too, and `verify.sql` can still tell a purged job from a lost one.
-Next:      W7.3: metrics.
+Done:      Every process counts what it does, and the API's process reports what only the database knows. All of it is at `/actuator/prometheus`.
+Next:      W7.4: Prometheus and Grafana.
 Blocked:   Nothing.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
            concurrency limits per type, LedgerCore's webhooks on TaskRelay).

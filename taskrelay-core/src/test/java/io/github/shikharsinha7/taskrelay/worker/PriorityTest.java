@@ -117,7 +117,7 @@ class PriorityTest {
     /** Workers with one slot each. */
     private void runAllWith(int workers) throws Exception {
         List<Worker> running = new ArrayList<>();
-        try (HikariDataSource pool = pool(4 * workers)) {
+        try (HikariDataSource pool = pool(5 * workers)) {
             try {
                 for (int i = 0; i < workers; i++) {
                     running.add(Worker.on(pool).queues(queue.name()).slots(1).handler("test", job -> {

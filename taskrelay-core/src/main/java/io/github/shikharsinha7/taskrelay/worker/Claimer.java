@@ -1,9 +1,11 @@
 package io.github.shikharsinha7.taskrelay.worker;
 
+import io.github.shikharsinha7.taskrelay.metrics.QueueEvents;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.sql.Statements;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -32,14 +34,20 @@ public final class Claimer {
     private final QueueDatabase database;
     private final String workerId;
     private final List<String> queues;
+    private final QueueEvents events;
 
     private int nextQueue;
     private boolean keyedFirst;
 
     public Claimer(QueueDatabase database, String workerId, List<String> queues) {
+        this(database, workerId, queues, QueueEvents.NONE);
+    }
+
+    Claimer(QueueDatabase database, String workerId, List<String> queues, QueueEvents events) {
         this.database = database;
         this.workerId = workerId;
         this.queues = List.copyOf(queues);
+        this.events = events;
     }
 
     /**
@@ -78,6 +86,7 @@ public final class Claimer {
                 keyedFirst = !keyedFirst; // once per round: on every call, two queues would fall into step with it
             }
         }
+        claimed.forEach(job -> events.claimed(job.queue(), job.waited()));
         return claimed;
     }
 
@@ -85,7 +94,9 @@ public final class Claimer {
             throws SQLException {
         int batch = freeSlots - claimed.size();
         if (batch > 0) {
+            long start = System.nanoTime();
             claimed.addAll(sql.claimBatch(connection, queue, workerId, batch));
+            events.claimTook(Duration.ofNanos(System.nanoTime() - start));
         }
     }
 
@@ -94,7 +105,9 @@ public final class Claimer {
         int lostRaces = 0;
         while (claimed.size() < freeSlots && lostRaces < MAX_LOST_RACES) {
             try {
+                long start = System.nanoTime();
                 Optional<ClaimedJob> job = sql.claimKeyed(connection, queue, workerId);
+                events.claimTook(Duration.ofNanos(System.nanoTime() - start));
                 if (job.isEmpty()) {
                     return;
                 }

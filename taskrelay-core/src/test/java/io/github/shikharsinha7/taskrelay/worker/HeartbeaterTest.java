@@ -3,10 +3,12 @@ package io.github.shikharsinha7.taskrelay.worker;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
+import io.github.shikharsinha7.taskrelay.metrics.QueueEvents;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.sql.Statements;
 import io.github.shikharsinha7.taskrelay.support.BrokenSql;
 import io.github.shikharsinha7.taskrelay.support.Cable;
+import io.github.shikharsinha7.taskrelay.support.Counts;
 import io.github.shikharsinha7.taskrelay.support.Hooks;
 import io.github.shikharsinha7.taskrelay.support.TestDatabase;
 import io.github.shikharsinha7.taskrelay.support.TestQueue;
@@ -15,6 +17,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.sql.DataSource;
@@ -76,7 +79,8 @@ class HeartbeaterTest {
     /** The reaper took the job back and somebody else has it. The new owner's lease must stay as it is. */
     @Test
     void whenTheJobIsSomebodyElsesTheHandlerIsInterrupted() throws SQLException {
-        Heartbeater heartbeater = heartbeater(database.dataSource());
+        Counts counts = new Counts();
+        Heartbeater heartbeater = new Heartbeater(new QueueDatabase(database.dataSource()), this::now, counts);
         RunningJob job = claim();
         heartbeater.add(job);
         queue.expireLease(job.jobId());
@@ -91,18 +95,22 @@ class HeartbeaterTest {
         assertThat(job.isLeaseLost()).isTrue();
         assertThat(Thread.currentThread().isInterrupted()).isTrue();
         assertThat(leaseUntil(job)).isEqualTo(theirs);
+        skip(10);
+        heartbeater.beat();
+        assertThat(counts.all()).as("once, however long the handler goes on").isEqualTo(Map.of("fenced heartbeat", 1L));
     }
 
     /** The heartbeat and the completion are on their way together, and the completion wins. */
     @Test
     void aJobThatWasCompletedInTheMeantimeIsNotALostOne() throws SQLException {
         RunningJob job = claim();
+        Counts counts = new Counts();
         Heartbeater[] heartbeater = new Heartbeater[1];
-        heartbeater[0] = heartbeater(before("heartbeat", () -> {
+        heartbeater[0] = new Heartbeater(new QueueDatabase(before("heartbeat", () -> {
             heartbeater[0].remove(job);
             return queue.sql("complete").set("id", job.jobId()).set("lease_token", job.claim().leaseToken())
                     .first(row -> true).orElseThrow();
-        }));
+        })), this::now, counts);
         heartbeater[0].add(job);
 
         skip(10);
@@ -111,6 +119,30 @@ class HeartbeaterTest {
         assertThat(queue.status(job.jobId())).isEqualTo("succeeded");
         assertThat(job.isLeaseLost()).isFalse();
         assertThat(Thread.currentThread().isInterrupted()).isFalse();
+        assertThat(counts.all()).isEmpty();
+    }
+
+    /** The same moment a little earlier: the completion has the row locked and isn't through yet. The heartbeat fails, and nobody has to worry. */
+    @Test
+    void aHeartbeatThatMeetsTheCompletionIsNoFailure() throws SQLException {
+        RunningJob job = claim();
+        Counts counts = new Counts();
+        try (Connection completion = queue.connect()) {
+            completion.setAutoCommit(false);
+            Heartbeater[] heartbeater = new Heartbeater[1];
+            heartbeater[0] = new Heartbeater(new QueueDatabase(before("heartbeat", () -> {
+                heartbeater[0].remove(job);
+                return TestQueue.execute(completion, "UPDATE jobs SET updated_at = now() WHERE id = ?", job.jobId());
+            })), this::now, counts);
+            heartbeater[0].add(job);
+
+            skip(10);
+            heartbeater[0].beat();
+
+            completion.rollback();
+        }
+        assertThat(counts.all()).isEmpty();
+        assertThat(job.isLeaseLost()).isFalse();
     }
 
     @Test
@@ -253,7 +285,7 @@ class HeartbeaterTest {
                 UPDATE jobs SET lease_until = now() + make_interval(secs => :lease_seconds / (:id - %d))
                 WHERE id = :id AND lease_token = :lease_token RETURNING lease_until;""".formatted(odd.jobId()));
         Heartbeater heartbeater = new Heartbeater(
-                new QueueDatabase(database.dataSource(), failsForTheOddOne, QueueDatabase.DEFAULT_LIMIT), this::now);
+                new QueueDatabase(database.dataSource(), failsForTheOddOne, QueueDatabase.DEFAULT_LIMIT), this::now, QueueEvents.NONE);
         heartbeater.add(odd);
         heartbeater.add(normal);
         Instant lease = leaseUntil(normal);
@@ -265,8 +297,49 @@ class HeartbeaterTest {
         assertThat(odd.isLeaseLost()).isFalse();
     }
 
+    /** Once for each job whose lease wasn't renewed, whether its row was locked or the connection broke halfway through the list. */
+    @Test
+    void whoeverCountsHearsOfEachHeartbeatThatFails() throws SQLException {
+        Counts counts = new Counts();
+        List<RunningJob> jobs = List.of(claim(), claim(), claim());
+        AtomicLong beats = new AtomicLong();
+        DataSource breaksAtTheSecond = new PGSimpleDataSource() {
+            @Override
+            public Connection getConnection() throws SQLException {
+                Connection real = database.connect();
+                return Hooks.before("heartbeat", real, () -> {
+                    if (beats.incrementAndGet() == 2) {
+                        real.close();
+                    }
+                    return null;
+                });
+            }
+        };
+        Heartbeater heartbeater = new Heartbeater(new QueueDatabase(breaksAtTheSecond), this::now, counts);
+        jobs.forEach(heartbeater::add);
+
+        skip(10);
+        heartbeater.beat();
+        assertThat(counts.all()).isEqualTo(Map.of("heartbeat failed", 2L));
+
+        try (Connection other = queue.connect()) {
+            other.setAutoCommit(false);
+            for (RunningJob job : jobs) {
+                TestQueue.execute(other, "UPDATE jobs SET updated_at = now() WHERE id = ?", job.jobId());
+            }
+            skip(10);
+            heartbeater.beat();
+            assertThat(counts.all()).as("all three are locked").isEqualTo(Map.of("heartbeat failed", 5L));
+            other.rollback();
+        }
+        skip(10);
+        heartbeater.beat();
+        assertThat(counts.all()).as("and now they're fine").isEqualTo(Map.of("heartbeat failed", 5L));
+        assertThat(jobs).noneMatch(RunningJob::isLeaseLost);
+    }
+
     private Heartbeater heartbeater(DataSource dataSource) {
-        return new Heartbeater(new QueueDatabase(dataSource), this::now);
+        return new Heartbeater(new QueueDatabase(dataSource), this::now, QueueEvents.NONE);
     }
 
     private long now() {

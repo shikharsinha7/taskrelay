@@ -4,6 +4,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import io.github.shikharsinha7.taskrelay.JobClient;
 import io.github.shikharsinha7.taskrelay.JobReader;
 import io.github.shikharsinha7.taskrelay.QueueAdmin;
+import io.github.shikharsinha7.taskrelay.metrics.QueueEvents;
 import io.github.shikharsinha7.taskrelay.schedule.CronParser;
 import io.github.shikharsinha7.taskrelay.schedule.ScheduleAdmin;
 import org.springframework.beans.factory.annotation.Value;
@@ -33,8 +34,8 @@ class ApiConfiguration implements WebMvcConfigurer {
     }
 
     @Bean
-    ScheduleAdmin scheduleAdmin(HikariDataSource pool, CronParser cron) {
-        return new ScheduleAdmin(pool, cron);
+    ScheduleAdmin scheduleAdmin(HikariDataSource pool, CronParser cron, QueueEvents events) {
+        return new ScheduleAdmin(pool, cron, events);
     }
 
     /** Everything under /v1. The health check needs no token. */

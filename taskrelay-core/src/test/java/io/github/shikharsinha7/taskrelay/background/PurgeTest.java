@@ -6,6 +6,7 @@ import static org.awaitility.Awaitility.await;
 
 import io.github.shikharsinha7.taskrelay.JobClient;
 import io.github.shikharsinha7.taskrelay.JobSpec;
+import io.github.shikharsinha7.taskrelay.metrics.QueueEvents;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.sql.Statements;
 import io.github.shikharsinha7.taskrelay.support.BrokenSql;
@@ -129,7 +130,7 @@ class PurgeTest {
         List<Long> jobs = jobs(4);
         queue.execute("CREATE TABLE lines (job_id BIGINT REFERENCES jobs (id) ON DELETE CASCADE)");
         queue.execute("INSERT INTO lines VALUES (?)", jobs.get(2));
-        Purge purge = new Purge(new QueueDatabase(database.dataSource(), new Statements(), Duration.ofSeconds(1)), WEEK, WEEK, INTERVAL, 4);
+        Purge purge = new Purge(new QueueDatabase(database.dataSource(), new Statements(), Duration.ofSeconds(1)), WEEK, WEEK, INTERVAL, 4, QueueEvents.NONE);
         try (Connection other = queue.connect()) {
             other.setAutoCommit(false);
             TestQueue.execute(other, "UPDATE lines SET job_id = job_id");
@@ -164,7 +165,7 @@ class PurgeTest {
                 BrokenSql.replacing("find_finished", "SELECT 1 / 0 AS id FROM jobs WHERE :keep_seconds > :after_id AND :after::text IS NULL LIMIT :limit;"),
                 BrokenSql.replacing("purge_finished", "SELECT 1 / 0 AS deleted WHERE :keep_seconds > 0 AND 0 <> ALL (:ids);"))) {
             queue.execute("INSERT INTO workers (id, queues, last_heartbeat_at) VALUES ('gone', '{x}', now() - interval '2 days')");
-            Purge purge = new Purge(new QueueDatabase(database.dataSource(), broken, QueueDatabase.DEFAULT_LIMIT), WEEK, WEEK, INTERVAL, 100);
+            Purge purge = new Purge(new QueueDatabase(database.dataSource(), broken, QueueDatabase.DEFAULT_LIMIT), WEEK, WEEK, INTERVAL, 100, QueueEvents.NONE);
 
             assertThat(round(purge)).hasSize(1);
 
@@ -198,7 +199,7 @@ class PurgeTest {
     // ---- helpers
 
     private Purge purge(int rowsPerBatch) {
-        return new Purge(new QueueDatabase(database.dataSource(Hooks.withoutClose(connection))), WEEK, Duration.ofDays(60), INTERVAL, rowsPerBatch);
+        return new Purge(new QueueDatabase(database.dataSource(Hooks.withoutClose(connection))), WEEK, Duration.ofDays(60), INTERVAL, rowsPerBatch, QueueEvents.NONE);
     }
 
     /** Steps until it wants to rest. Returns the finished jobs that are left. */

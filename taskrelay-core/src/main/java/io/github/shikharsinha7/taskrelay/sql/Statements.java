@@ -7,6 +7,8 @@ import io.github.shikharsinha7.taskrelay.JobReader.Filter;
 import io.github.shikharsinha7.taskrelay.JobReader.JobWithAttempts;
 import io.github.shikharsinha7.taskrelay.JobSpec;
 import io.github.shikharsinha7.taskrelay.QueueSettings;
+import io.github.shikharsinha7.taskrelay.metrics.QueueStats.QueueNumbers;
+import io.github.shikharsinha7.taskrelay.metrics.QueueStats.TableNumbers;
 import io.github.shikharsinha7.taskrelay.schedule.MissedRunPolicy;
 import io.github.shikharsinha7.taskrelay.schedule.Schedule;
 import io.github.shikharsinha7.taskrelay.schedule.ScheduleRun;
@@ -121,7 +123,7 @@ public final class Statements {
     private static ClaimedJob claimedJob(String queue, long sentAt, ResultSet row) throws SQLException {
         return new ClaimedJob(row.getLong("id"), queue, row.getString("type"), row.getString("payload"),
                 row.getInt("attempts"), row.getInt("max_attempts"), row.getObject("lease_token", UUID.class),
-                Duration.ofSeconds(row.getLong("lease_seconds")), sentAt);
+                Duration.ofSeconds(row.getLong("lease_seconds")), sentAt, duration(row, "waited_seconds"));
     }
 
     /**
@@ -178,11 +180,11 @@ public final class Statements {
     /** Takes back up to {@code limit} jobs whose lease has run out, whoever had them, the longest expired first. */
     public List<ReapedJob> reap(Connection connection, int limit) throws SQLException {
         return query("reap", connection).set("limit", limit)
-                .list(row -> new ReapedJob(row.getLong("id"), row.getString("status")));
+                .list(row -> new ReapedJob(row.getLong("id"), row.getString("queue"), row.getString("type"), row.getString("status")));
     }
 
     /** @param status "queued" or "dead" */
-    public record ReapedJob(long id, String status) {
+    public record ReapedJob(long id, String queue, String type, String status) {
     }
 
     /**
@@ -221,6 +223,47 @@ public final class Statements {
     /** Deletes the rows of workers that haven't been heard of for longer than this. Returns how many. */
     public int purgeWorkers(Connection connection, Duration keep) throws SQLException {
         return query("purge_workers", connection).set("keep_seconds", keep.toSeconds()).update();
+    }
+
+    /** For statements that count something for each queue. Holds until the end of the transaction, so there has to be one. */
+    public void withoutJit(Connection connection) throws SQLException {
+        query("without_jit", connection).update();
+    }
+
+    /** Every queue with its numbers, by name. */
+    public List<QueueNumbers> queueNumbers(Connection connection) throws SQLException {
+        return query("metrics_queues", connection).list(row -> new QueueNumbers(row.getString("queue"), row.getBoolean("paused"), row.getLong("queued"),
+                row.getLong("running"), row.getLong("dead"), duration(row, "oldest_ready_seconds"), row.getLong("expired"),
+                duration(row, "oldest_running_seconds")));
+    }
+
+    /** Workers that have been heard of within this time and haven't stopped. */
+    public int workersAlive(Connection connection, Duration silentAfter) throws SQLException {
+        return query("metrics_workers_alive", connection).set("stale_seconds", silentAfter.toSeconds()).first(row -> row.getInt("alive")).orElseThrow();
+    }
+
+    /** Schedules that have been due for longer than this. */
+    public int schedulesBehind(Connection connection, Duration grace) throws SQLException {
+        return query("metrics_schedules_behind", connection).set("grace_seconds", grace.toSeconds()).first(row -> row.getInt("behind")).orElseThrow();
+    }
+
+    /** How long the oldest open transaction of anybody else in this database has been open. Zero if there is none. */
+    public Duration oldestTransaction(Connection connection) throws SQLException {
+        return query("metrics_oldest_transaction", connection).first(row -> duration(row, "seconds")).orElseThrow();
+    }
+
+    public List<TableNumbers> tableNumbers(Connection connection) throws SQLException {
+        return query("metrics_tables", connection).list(row -> new TableNumbers(row.getString("name"), row.getLong("bytes"), row.getLong("dead_rows")));
+    }
+
+    /** Says that this worker is there. */
+    public void workerBeat(Connection connection, String workerId, List<String> queues) throws SQLException {
+        query("worker_beat", connection).set("worker_id", workerId).set("queues", queues.toArray(String[]::new)).update();
+    }
+
+    /** Says that this worker takes no more jobs. */
+    public void workerStop(Connection connection, String workerId) throws SQLException {
+        query("worker_stop", connection).set("worker_id", workerId).update();
     }
 
     /** Ends a job that is waiting. False if there is no waiting job with this id. */
@@ -408,6 +451,10 @@ public final class Statements {
     private static Instant instant(ResultSet row, String column) throws SQLException {
         OffsetDateTime time = row.getObject(column, OffsetDateTime.class);
         return time == null ? null : time.toInstant();
+    }
+
+    private static Duration duration(ResultSet row, String seconds) throws SQLException {
+        return Duration.ofNanos(Math.round(row.getDouble(seconds) * 1e9));
     }
 
     private static double seconds(Duration duration) {

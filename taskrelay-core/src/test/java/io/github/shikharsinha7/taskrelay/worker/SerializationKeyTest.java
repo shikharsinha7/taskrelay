@@ -74,7 +74,7 @@ class SerializationKeyTest {
         AtomicInteger atWork = new AtomicInteger();
         AtomicInteger mostAtWork = new AtomicInteger();
         List<Worker> workers = new ArrayList<>();
-        try (HikariDataSource pool = pool(database, 4 * WORKERS)) {
+        try (HikariDataSource pool = pool(database, 5 * WORKERS)) {
             DataSource counting = Hooks.countingFailures("claim_keyed", "23505", pool, lostRaces);
             try {
                 for (int i = 0; i < WORKERS; i++) {
@@ -120,7 +120,7 @@ class SerializationKeyTest {
         CountDownLatch secondHasBegun = new CountDownLatch(1);
         CountDownLatch firstHasGoneOn = new CountDownLatch(1);
 
-        try (Cable cable = Cable.to(database); HikariDataSource itsPool = pool(cable.database(), 4); HikariDataSource healthyPool = pool(database, 4);
+        try (Cable cable = Cable.to(database); HikariDataSource itsPool = pool(cable.database(), 5); HikariDataSource healthyPool = pool(database, 5);
                 Worker _ = Worker.on(itsPool).id("frozen").queues(queue.name()).slots(1).handler("test", job -> {
                     if (job.attempt() > 1) {
                         return; // the first job once more, and it doesn't matter who does it
@@ -171,8 +171,8 @@ class SerializationKeyTest {
         CountDownLatch firstHasWritten = new CountDownLatch(1);
         CountDownLatch wakeUp = new CountDownLatch(1);
 
-        try (Cable cable = Cable.to(database); HikariDataSource itsPool = pool(Hooks.withoutAbortWhile(() -> true, cable.database().dataSource()), 4);
-                HikariDataSource healthyPool = pool(database, 4);
+        try (Cable cable = Cable.to(database); HikariDataSource itsPool = pool(Hooks.withoutAbortWhile(() -> true, cable.database().dataSource()), 5);
+                HikariDataSource healthyPool = pool(database, 5);
                 Worker _ = Worker.on(itsPool).id("frozen").queues(queue.name()).slots(1).transactionalHandler("test", (job, transaction) -> {
                     addToTheBalance(transaction, job);
                     firstHasWritten.countDown();

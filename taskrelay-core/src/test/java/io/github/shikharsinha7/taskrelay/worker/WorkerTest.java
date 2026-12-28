@@ -49,7 +49,7 @@ class WorkerTest {
         queue = TestQueue.create(database);
         HikariConfig config = new HikariConfig();
         config.setDataSource(database.dataSource());
-        config.setMaximumPoolSize(SLOTS + 3);
+        config.setMaximumPoolSize(SLOTS + 4);
         config.setConnectionTimeout(1000);
         pool = new HikariDataSource(config);
     }

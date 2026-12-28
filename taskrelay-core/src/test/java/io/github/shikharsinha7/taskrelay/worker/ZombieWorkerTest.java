@@ -194,11 +194,11 @@ class ZombieWorkerTest {
         return queue.attempts(id).stream().map(attempt -> attempt.text("outcome")).toList();
     }
 
-    /** A connection each for the slot, the poller, the heartbeater and the reaper. */
+    /** A connection each for the slot, the poller, the heartbeater, the reaper and the presence. */
     private static HikariDataSource pool(DataSource database) {
         HikariConfig config = new HikariConfig();
         config.setDataSource(database);
-        config.setMaximumPoolSize(4);
+        config.setMaximumPoolSize(5);
         config.setConnectionTimeout(1000);
         return new HikariDataSource(config);
     }

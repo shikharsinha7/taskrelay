@@ -38,6 +38,7 @@ final class RunningJob implements JobContext {
     private Connection transaction; // a transactional handler's, as long as the handler runs
     private boolean started;
     private long startedAt;
+    private Duration ran = Duration.ZERO;
     private String lostBecause; // null while the lease is ours, as far as we know
     private boolean stopped;
     private boolean overLimit;
@@ -223,6 +224,9 @@ final class RunningJob implements JobContext {
 
     /** Called by the handler's thread. From here on nobody interrupts it, and an interrupt that came just now is gone. */
     synchronized void handlerEnded() {
+        if (started && handler != null) {
+            ran = Duration.ofNanos(clock.getAsLong() - startedAt);
+        }
         handler = null;
         transaction = null;
         Thread.interrupted();
@@ -238,6 +242,11 @@ final class RunningJob implements JobContext {
     public synchronized boolean isLeaseLost() {
         giveUpIfOverdue();
         return lostBecause != null;
+    }
+
+    /** How long the handler took. Zero if it hasn't ended or never started. */
+    synchronized Duration ran() {
+        return ran;
     }
 
     /** Null if nobody has noticed that the lease is lost. Unlike {@link #isLeaseLost()}, this doesn't look at the clock. */

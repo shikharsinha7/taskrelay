@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 
 import io.github.shikharsinha7.taskrelay.PayloadTooLargeException;
 import io.github.shikharsinha7.taskrelay.QueueNotFoundException;
+import io.github.shikharsinha7.taskrelay.metrics.QueueEvents;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.support.BrokenSql;
 import io.github.shikharsinha7.taskrelay.support.Hooks;
@@ -53,7 +54,7 @@ class ScheduleAdminTest {
         database = TestDatabase.createMigrated();
         queue = TestQueue.create(database);
         admin = new ScheduleAdmin(database.dataSource(), new TestCron());
-        scheduler = new Scheduler(new QueueDatabase(database.dataSource()), new TestCron());
+        scheduler = new Scheduler(new QueueDatabase(database.dataSource()), new TestCron(), QueueEvents.NONE);
     }
 
     // ---- creating
@@ -204,7 +205,7 @@ class ScheduleAdminTest {
         Scheduler slow = new Scheduler(new QueueDatabase(Hooks.before("schedule_advance", database, () -> {
             atIt.countDown();
             return goOn.await(20, TimeUnit.SECONDS);
-        })), new TestCron());
+        })), new TestCron(), QueueEvents.NONE);
 
         try (ExecutorService threads = Executors.newFixedThreadPool(2)) {
             Future<Duration> step = threads.submit(slow::step);
@@ -386,7 +387,7 @@ class ScheduleAdminTest {
         Scheduler slow = new Scheduler(new QueueDatabase(Hooks.before("schedule_run_record", database, () -> {
             atIt.countDown();
             return goOn.await(20, TimeUnit.SECONDS);
-        })), new TestCron());
+        })), new TestCron(), QueueEvents.NONE);
 
         try (ExecutorService threads = Executors.newFixedThreadPool(2)) {
             Future<Duration> step = threads.submit(slow::step);
@@ -421,7 +422,7 @@ class ScheduleAdminTest {
     @ParameterizedTest
     @ValueSource(ints = {0, 1, 4, 5})
     void aDeletedScheduleIsGoneWithItsRunsAndItsJobsStay(int runs) throws SQLException {
-        ScheduleAdmin inPieces = new ScheduleAdmin(new QueueDatabase(database.dataSource()), new TestCron(), 2);
+        ScheduleAdmin inPieces = new ScheduleAdmin(new QueueDatabase(database.dataSource()), new TestCron(), 2, QueueEvents.NONE);
         long id = queue.schedule("every PT24H", "date_trunc('day', now(), 'UTC') - interval '1 day' * " + (runs - 1), Map.of("grace_seconds", 1_000_000));
         long other = queue.schedule("every PT24H", "date_trunc('day', now(), 'UTC')");
         round();
@@ -445,7 +446,7 @@ class ScheduleAdminTest {
         Scheduler slow = new Scheduler(new QueueDatabase(Hooks.before("schedule_advance", database, () -> {
             atIt.countDown();
             return goOn.await(20, TimeUnit.SECONDS);
-        })), new TestCron());
+        })), new TestCron(), QueueEvents.NONE);
 
         try (ExecutorService threads = Executors.newFixedThreadPool(2)) {
             Future<Duration> step = threads.submit(slow::step);
@@ -492,7 +493,7 @@ class ScheduleAdminTest {
     /** For it the database's clock has stopped at this moment. */
     private ScheduleAdmin adminAt(String time) {
         return new ScheduleAdmin(new QueueDatabase(database.dataSource(), BrokenSql.replacing("clock", "SELECT '" + time + "'::timestamptz AS now;\n"),
-                QueueDatabase.DEFAULT_LIMIT), new TestCron(), 100);
+                QueueDatabase.DEFAULT_LIMIT), new TestCron(), 100, QueueEvents.NONE);
     }
 
     private void round() throws SQLException {

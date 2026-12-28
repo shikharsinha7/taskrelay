@@ -60,7 +60,7 @@ class WorkerShutdownTest {
         queue = TestQueue.create(database);
         HikariConfig config = new HikariConfig();
         config.setDataSource(database.dataSource());
-        config.setMaximumPoolSize(2 * (SLOTS + 3)); // some tests have two workers
+        config.setMaximumPoolSize(2 * (SLOTS + 4)); // some tests have two workers
         pool = new HikariDataSource(config);
     }
 
@@ -230,14 +230,14 @@ class WorkerShutdownTest {
         assertThat(timeToClose(worker)).isBetween(Duration.ofMillis(2900), Duration.ofMillis(5500));
     }
 
-    /** For a program that goes on after closing its worker. The poller, two threads for the leases, the reaper, a slot. */
+    /** For a program that goes on after closing its worker. The poller, two threads for the leases, the reaper, the presence, a slot. */
     @Test
     void closingAWorkerWithNothingToDoTakesNoTimeAndLeavesNoThreadBehind() throws Exception {
         Set<Thread> before = threads();
         Worker worker = Worker.on(pool).queues(queue.name()).handler("test", job -> { }).start();
         long id = queue.enqueue();
         await().untilAsserted(() -> assertThat(queue.status(id)).isEqualTo("succeeded"));
-        assertThat(threads()).hasSizeGreaterThanOrEqualTo(before.size() + 5);
+        assertThat(threads()).hasSizeGreaterThanOrEqualTo(before.size() + 6);
 
         assertThat(timeToClose(worker)).isLessThan(Duration.ofSeconds(4)); // the grace is 20 s
 

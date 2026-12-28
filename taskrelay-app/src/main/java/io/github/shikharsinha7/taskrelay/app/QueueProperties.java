@@ -10,7 +10,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param reapEvery how often it looks for jobs whose worker went silent. Every process does, worker or not
  */
 @ConfigurationProperties("taskrelay")
-public record QueueProperties(Duration reapEvery, WorkerProperties worker, RetentionProperties retention) {
+public record QueueProperties(Duration reapEvery, WorkerProperties worker, RetentionProperties retention, MetricsProperties metrics) {
 
     /**
      * @param enabled       whether this process runs jobs
@@ -26,5 +26,9 @@ public record QueueProperties(Duration reapEvery, WorkerProperties worker, Reten
      * @param every    how often it begins a round
      */
     public record RetentionProperties(boolean enabled, Duration keepJobs, Duration keepRuns, Duration every) {
+    }
+
+    /** @param every how often a process without a worker asks the database for the numbers that only the database knows */
+    public record MetricsProperties(Duration every) {
     }
 }

@@ -30,6 +30,13 @@
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
 
+        <!-- Turns what Micrometer has counted into the text that Prometheus reads, at /actuator/prometheus. The starter above brings the rest. -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+
         <!-- The connection pool (HikariCP) and Flyway migrations. No JPA on purpose. -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

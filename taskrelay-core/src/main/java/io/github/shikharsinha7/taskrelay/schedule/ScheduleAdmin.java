@@ -1,6 +1,8 @@
 package io.github.shikharsinha7.taskrelay.schedule;
 
 import io.github.shikharsinha7.taskrelay.QueueNotFoundException;
+import io.github.shikharsinha7.taskrelay.metrics.Guarded;
+import io.github.shikharsinha7.taskrelay.metrics.QueueEvents;
 import io.github.shikharsinha7.taskrelay.sql.BadData;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.sql.Statements;
@@ -34,16 +36,23 @@ public final class ScheduleAdmin {
     private final QueueDatabase database;
     private final CronParser cron;
     private final int runsDeletedAtOnce;
+    private final QueueEvents events;
 
     public ScheduleAdmin(DataSource dataSource, CronParser cron) {
-        this(new QueueDatabase(dataSource), cron, RUNS_DELETED_AT_ONCE);
+        this(dataSource, cron, QueueEvents.NONE);
+    }
+
+    /** @param events hears of every schedule that is triggered */
+    public ScheduleAdmin(DataSource dataSource, CronParser cron, QueueEvents events) {
+        this(new QueueDatabase(dataSource), cron, RUNS_DELETED_AT_ONCE, Guarded.of(events));
     }
 
     /** For tests. */
-    ScheduleAdmin(QueueDatabase database, CronParser cron, int runsDeletedAtOnce) {
+    ScheduleAdmin(QueueDatabase database, CronParser cron, int runsDeletedAtOnce, QueueEvents events) {
         this.database = database;
         this.cron = cron;
         this.runsDeletedAtOnce = runsDeletedAtOnce;
+        this.events = events;
     }
 
     /**
@@ -128,7 +137,7 @@ public final class ScheduleAdmin {
      * @throws ScheduleNotFoundException if there is no such schedule
      */
     public Triggered trigger(long id) throws SQLException {
-        return database.inTransaction((sql, connection) -> {
+        Triggered triggered = database.inTransaction((sql, connection) -> {
             Schedule schedule = locked(sql, connection, id);
             Instant second = sql.clock(connection).truncatedTo(ChronoUnit.SECONDS);
             if (sql.recordRun(connection, id, second)) {
@@ -140,6 +149,10 @@ public final class ScheduleAdmin {
                     .orElseThrow(() -> new IllegalStateException("schedule " + id + " has run at " + second + ", and the job is gone"));
             return new Triggered(job, second, true);
         });
+        if (!triggered.deduplicated()) {
+            events.scheduleRan();
+        }
+        return triggered;
     }
 
     /**

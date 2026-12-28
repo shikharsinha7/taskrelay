@@ -8,6 +8,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import io.github.shikharsinha7.taskrelay.JobHandler;
 import io.github.shikharsinha7.taskrelay.PermanentFailure;
 import io.github.shikharsinha7.taskrelay.TransactionalJobHandler;
+import io.github.shikharsinha7.taskrelay.metrics.QueueEvents;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.sql.Statements;
 import io.github.shikharsinha7.taskrelay.support.BrokenSql;
@@ -77,7 +78,7 @@ class JobRunnerTest {
     @BeforeEach
     void newQueue() throws SQLException {
         queue = TestQueue.create(database);
-        heartbeater = new Heartbeater(new QueueDatabase(database.dataSource()), () -> System.nanoTime() + skipped.get());
+        heartbeater = new Heartbeater(new QueueDatabase(database.dataSource()), () -> System.nanoTime() + skipped.get(), QueueEvents.NONE);
     }
 
     // ---- how a job ends when all goes well
@@ -731,7 +732,7 @@ class JobRunnerTest {
 
     private JobRunner runner(QueueDatabase queueDatabase, Map<String, JobHandler> plain,
             Map<String, TransactionalJobHandler> transactional) {
-        return new JobRunner(queueDatabase, heartbeater, plain, transactional, Map.of("test", Duration.ofMinutes(5)));
+        return new JobRunner(queueDatabase, heartbeater, plain, transactional, Map.of("test", Duration.ofMinutes(5)), QueueEvents.NONE);
     }
 
     private ClaimedJob claim() throws SQLException {

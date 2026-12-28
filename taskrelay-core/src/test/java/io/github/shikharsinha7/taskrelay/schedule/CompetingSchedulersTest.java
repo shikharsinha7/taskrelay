@@ -2,6 +2,7 @@ package io.github.shikharsinha7.taskrelay.schedule;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.shikharsinha7.taskrelay.metrics.QueueEvents;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.sql.Statements;
 import io.github.shikharsinha7.taskrelay.support.BrokenSql;
@@ -156,7 +157,7 @@ class CompetingSchedulersTest {
                 died.set(true);
                 return queue.row("SELECT pg_terminate_backend(?, 10000)", process); // and waits until it's gone
             });
-        })), new TestCron());
+        })), new TestCron(), QueueEvents.NONE);
 
         try {
             assertThat(unlucky.step()).isEqualTo(Duration.ZERO);
@@ -191,7 +192,7 @@ class CompetingSchedulersTest {
                 throw new SQLException("planted", "08006");
             }
             return null;
-        }))), new TestCron());
+        }))), new TestCron(), QueueEvents.NONE);
 
         for (int round = 0; round < 2; round++) {
             while (unlucky.step().isZero()) {
@@ -218,8 +219,8 @@ class CompetingSchedulersTest {
         Scheduler frozen = new Scheduler(new QueueDatabase(Hooks.before("schedule_advance", database, () -> {
             asleep.countDown();
             return awake.await(30, TimeUnit.SECONDS);
-        })), new TestCron());
-        Scheduler healthy = new Scheduler(new QueueDatabase(database.dataSource()), new TestCron());
+        })), new TestCron(), QueueEvents.NONE);
+        Scheduler healthy = new Scheduler(new QueueDatabase(database.dataSource()), new TestCron(), QueueEvents.NONE);
 
         try (ExecutorService thread = Executors.newSingleThreadExecutor()) {
             Future<Duration> step = thread.submit(frozen::step);
@@ -276,7 +277,7 @@ class CompetingSchedulersTest {
                         Hooks.before("schedule_due", Hooks.before("schedule_run_record", database.connect(), () -> atWork.add(me)), () ->
                                 atWork.isEmpty() ? 0 : contended.incrementAndGet()), () -> atWork.remove(me));
                 Scheduler scheduler = new Scheduler(new QueueDatabase(connections(() -> Hooks.withoutClose(connection)), statements, QueueDatabase.DEFAULT_LIMIT),
-                        new TestCron());
+                        new TestCron(), QueueEvents.NONE);
                 all.add(threads.submit(() -> {
                     together.await();
                     int steps = 0;

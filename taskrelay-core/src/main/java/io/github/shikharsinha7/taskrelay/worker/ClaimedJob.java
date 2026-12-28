@@ -12,9 +12,10 @@ import java.util.UUID;
  * @param lease      how long the job is ours without a heartbeat
  * @param sentAt     {@code System.nanoTime()} just before the claim was sent. The database started the lease after that,
  *                   so a worker that counts from here stops too early rather than too late
+ * @param waited     how long the job had been ready, by the database's clock
  */
 public record ClaimedJob(long id, String queue, String type, String payload, int attempt, int maxAttempts,
-        UUID leaseToken, Duration lease, long sentAt) {
+        UUID leaseToken, Duration lease, long sentAt, Duration waited) {
 
     /** For log lines: without the payload, which may hold personal data, and without the token. */
     @Override

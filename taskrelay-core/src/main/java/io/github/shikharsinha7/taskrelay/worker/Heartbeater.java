@@ -1,11 +1,14 @@
 package io.github.shikharsinha7.taskrelay.worker;
 
 import io.github.shikharsinha7.taskrelay.background.Loop;
+import io.github.shikharsinha7.taskrelay.metrics.QueueEvents;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.sql.Statements;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -31,13 +34,15 @@ final class Heartbeater implements AutoCloseable {
 
     private final QueueDatabase database;
     private final LongSupplier clock;
+    private final QueueEvents events;
     private final Set<RunningJob> jobs = ConcurrentHashMap.newKeySet();
     private List<Loop> loops = List.of();
 
     /** @param clock System::nanoTime, except in tests */
-    Heartbeater(QueueDatabase database, LongSupplier clock) {
+    Heartbeater(QueueDatabase database, LongSupplier clock, QueueEvents events) {
         this.database = database;
         this.clock = clock;
+        this.events = events;
     }
 
     /** For the jobs, so that they and the heartbeater never disagree about the time. */
@@ -79,14 +84,17 @@ final class Heartbeater implements AutoCloseable {
         List<RunningJob> due = jobs.stream().filter(job -> job.isBeatDue(now)).toList();
         if (!due.isEmpty()) {
             due.forEach(job -> job.beatStarted(now));
+            Deque<RunningJob> left = new ArrayDeque<>(due);
             try {
                 database.run((sql, connection) -> {
-                    for (RunningJob job : due) {
-                        renew(sql, connection, job);
+                    while (!left.isEmpty()) {
+                        renew(sql, connection, left.element());
+                        left.remove();
                     }
                     return null;
                 });
             } catch (SQLException e) {
+                left.forEach(job -> events.heartbeatFailed());
                 log.warn("no heartbeat for {}: {}", due, e.toString());
             }
         }
@@ -105,6 +113,7 @@ final class Heartbeater implements AutoCloseable {
             if (sql.heartbeat(connection, job.claim())) {
                 job.renewed(sentAt);
             } else if (jobs.contains(job)) { // if it isn't, it was completed while the heartbeat was on its way
+                events.fenced(QueueEvents.Write.HEARTBEAT);
                 log.warn("{} was taken away from this worker", job);
                 job.loseLease("the job was taken away from this worker");
             }
@@ -112,7 +121,11 @@ final class Heartbeater implements AutoCloseable {
             if (connection.isClosed()) {
                 throw e;
             }
+            if (!jobs.contains(job)) {
+                return; // its handler has ended in the meantime, and whoever writes down the result has the row locked
+            }
             // Most likely somebody has locked the row. The other jobs' heartbeats must not suffer from it.
+            events.heartbeatFailed();
             log.warn("no heartbeat for {}: {}", job, e.toString());
         }
     }
@@ -126,7 +139,10 @@ final class Heartbeater implements AutoCloseable {
             if (job.giveUpIfOverdue()) {
                 log.warn("gave up {}: {}", job, job.lostBecause());
             }
-            job.stopIfOverLimit().ifPresent(place -> log.warn("interrupted {}: {}", job, job.failsBecause(), place));
+            job.stopIfOverLimit().ifPresent(place -> {
+                events.overLimit(job.claim().queue(), job.type());
+                log.warn("interrupted {}: {}", job, job.failsBecause(), place);
+            });
             try {
                 if (job.disconnectIfItGoesOn()) {
                     log.warn("{} goes on after its interrupt; its database connection was closed, in case it's waiting for an answer", job);

@@ -3,6 +3,7 @@ package io.github.shikharsinha7.taskrelay.worker;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
+import io.github.shikharsinha7.taskrelay.metrics.QueueEvents;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.sql.Statements;
 import io.github.shikharsinha7.taskrelay.support.BrokenSql;
@@ -52,7 +53,7 @@ class ClaimerTest {
         ClaimedJob job = claimer().claim(1).getFirst();
 
         assertThat(job).isEqualTo(new ClaimedJob(id, queue.name(), "send_email", "{\"n\": 1}", 1, 3,
-                queue.job(id).uuid("lease_token"), Duration.ofSeconds(45), job.sentAt()));
+                queue.job(id).uuid("lease_token"), Duration.ofSeconds(45), job.sentAt(), job.waited()));
         assertThat(queue.job(id).text("worker_id")).isEqualTo("worker-1");
         assertThat(job).hasToString("job " + id + " (send_email, attempt 1 of 3)");
     }
@@ -231,6 +232,37 @@ class ClaimerTest {
 
         assertThat(claimer.claim(5)).as("plain first, then the failure").hasSize(3);
         assertThatExceptionOfType(SQLException.class).as("the failure first").isThrownBy(() -> claimer.claim(5));
+    }
+
+    /** One look for plain jobs, and one for each keyed job and for finding that there's no other. The time spent on the way to the database counts. */
+    @Test
+    void theTimeOfEveryLookIsTold() throws SQLException {
+        plain(3);
+        keyed("a", "b");
+        DataSource slow = new PGSimpleDataSource() {
+            @Override
+            public Connection getConnection() throws SQLException {
+                Connection real = database.connect();
+                for (String claim : List.of("claim_batch", "claim_keyed")) {
+                    real = Hooks.before(claim, real, () -> {
+                        Thread.sleep(20);
+                        return null;
+                    });
+                }
+                return real;
+            }
+        };
+        List<Duration> times = new ArrayList<>();
+        QueueEvents events = new QueueEvents() {
+            @Override
+            public void claimTook(Duration time) {
+                times.add(time);
+            }
+        };
+
+        assertThat(new Claimer(new QueueDatabase(slow), "worker-1", List.of(queue.name()), events).claim(10)).hasSize(5);
+
+        assertThat(times).hasSize(4).allSatisfy(time -> assertThat(time).isBetween(Duration.ofMillis(20), Duration.ofSeconds(2)));
     }
 
     private Claimer claimer() {

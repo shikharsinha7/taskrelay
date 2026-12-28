@@ -30,6 +30,10 @@ final class SlotPool implements AutoCloseable {
         return size;
     }
 
+    synchronized int busy() {
+        return busy;
+    }
+
     /** Waits until at least one slot is free. Returns how many are. */
     synchronized int awaitFreeSlots() throws InterruptedException {
         while (busy == size) {

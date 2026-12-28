@@ -1,5 +1,7 @@
 package io.github.shikharsinha7.taskrelay.background;
 
+import io.github.shikharsinha7.taskrelay.metrics.Guarded;
+import io.github.shikharsinha7.taskrelay.metrics.QueueEvents;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.sql.Statements.ReapedJob;
 import java.sql.SQLException;
@@ -28,28 +30,42 @@ public final class Reaper implements AutoCloseable {
     private final QueueDatabase database;
     private final Duration interval;
     private final int jobsPerPass;
+    private final QueueEvents events;
     private Loop loop;
 
     /** A {@link io.github.shikharsinha7.taskrelay.worker.Worker} brings its own. This is for a process without a worker. */
     public static Reaper start(DataSource dataSource, Duration interval) {
-        return start(new QueueDatabase(dataSource), interval);
+        return start(dataSource, interval, QueueEvents.NONE);
     }
 
-    public static Reaper start(QueueDatabase database, Duration interval) {
-        Reaper reaper = new Reaper(database, interval, JOBS_PER_PASS);
+    /** @param events hears of every job that is taken back */
+    public static Reaper start(DataSource dataSource, Duration interval, QueueEvents events) {
+        return start(new QueueDatabase(dataSource), interval, Guarded.of(events));
+    }
+
+    /** For a worker. */
+    public static Reaper start(QueueDatabase database, Duration interval, QueueEvents events) {
+        Reaper reaper = new Reaper(database, interval, JOBS_PER_PASS, events);
         reaper.loop = Loop.start("reaper", reaper::reap);
         return reaper;
     }
 
-    Reaper(QueueDatabase database, Duration interval, int jobsPerPass) {
+    Reaper(QueueDatabase database, Duration interval, int jobsPerPass, QueueEvents events) {
         this.database = database;
         this.interval = interval;
         this.jobsPerPass = jobsPerPass;
+        this.events = events;
     }
 
     /** One pass. Returns how long to wait before the next. */
     Duration reap() throws SQLException {
         List<ReapedJob> jobs = database.run((sql, connection) -> sql.reap(connection, jobsPerPass));
+        for (ReapedJob job : jobs) {
+            events.leaseExpired(job.queue(), job.type());
+            if (job.status().equals("dead")) {
+                events.died(job.queue(), job.type());
+            }
+        }
         if (!jobs.isEmpty()) {
             List<Long> dead = jobs.stream().filter(job -> job.status().equals("dead")).map(ReapedJob::id).toList();
             log.warn("took back {} job(s) from workers that went silent; dead now: {}", jobs.size(), dead);

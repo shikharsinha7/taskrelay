@@ -177,8 +177,8 @@ class QueueConfigurationTest {
         assertThatExceptionOfType(Exception.class)
                 .isThrownBy(() -> start("--taskrelay.worker.enabled=true", "--taskrelay.worker.slots=6"))
                 .havingRootCause()
-                .withMessageContaining("needs a pool of 11 connections")
-                .withMessageContaining("is 10");
+                .withMessageContaining("needs a pool of 12 connections")
+                .withMessageContaining("is 11");
     }
 
     private String status(long id) {

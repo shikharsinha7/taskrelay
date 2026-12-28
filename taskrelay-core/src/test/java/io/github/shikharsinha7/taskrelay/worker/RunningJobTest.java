@@ -375,6 +375,6 @@ class RunningJobTest {
 
     private RunningJob runningJob(int leaseSeconds, Duration maxRuntime) {
         return new RunningJob(new ClaimedJob(7, "default", "test", "{}", 1, 20, UUID.randomUUID(),
-                Duration.ofSeconds(leaseSeconds), SENT), maxRuntime, () -> now);
+                Duration.ofSeconds(leaseSeconds), SENT, Duration.ZERO), maxRuntime, () -> now);
     }
 }

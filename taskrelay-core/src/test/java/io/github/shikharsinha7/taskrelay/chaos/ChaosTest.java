@@ -87,7 +87,23 @@ class ChaosTest {
                 .doesNotContain("succeeded");
         assertThat(result.timesWorked()).as("how often the work was done, %s", chaos).isGreaterThan(JOBS);
         checkTheKeys(result, chaos);
+        checkTheCounts(result, chaos);
         return result;
+    }
+
+    /**
+     * A counter may only ever be behind the database, by what was committed without its worker hearing of it. Here a worker dies or freezes in its only
+     * handler and never while it writes down a result, so the results agree. A reaper can be cut off in the middle.
+     */
+    private static void checkTheCounts(Result result, ChaosRun chaos) {
+        Map<String, Long> outcomes = result.attempts().stream().collect(Collectors.groupingBy(attempt -> attempt.text("outcome"), Collectors.counting()));
+        Map<String, Long> counted = result.counted();
+
+        assertThat(counted.get("succeeded")).as("succeeded, %s", chaos).isEqualTo(outcomes.get("succeeded"));
+        assertThat(counted.get("failed")).as("failed, %s", chaos).isEqualTo(outcomes.get("failed"));
+        long lost = outcomes.get("lease_expired") + outcomes.get("fenced");
+        assertThat(counted.get("lease expired")).as("leases that have ended, %s", chaos).isBetween(lost * 9 / 10, lost);
+        assertThat(counted.get("claimed")).as("claimed, %s", chaos).isBetween(result.attempts().size() - lost, (long) result.attempts().size());
     }
 
     /**

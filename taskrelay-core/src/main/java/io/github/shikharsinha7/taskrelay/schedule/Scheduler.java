@@ -1,6 +1,8 @@
 package io.github.shikharsinha7.taskrelay.schedule;
 
 import io.github.shikharsinha7.taskrelay.background.Loop;
+import io.github.shikharsinha7.taskrelay.metrics.Guarded;
+import io.github.shikharsinha7.taskrelay.metrics.QueueEvents;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.sql.Statements.DueSchedule;
 import io.github.shikharsinha7.taskrelay.sql.Statements;
@@ -38,32 +40,50 @@ public final class Scheduler implements AutoCloseable {
 
     private final QueueDatabase database;
     private final CronParser cron;
+    private final QueueEvents events;
     private Loop loop;
 
     private DueSchedule current;
+    /** What this step has written down, to be told once it's committed. */
+    private int ran;
+    private int gaps;
     /** The schedules that have failed in this round, and why. They are stepped over until all others had their turn. */
     private Map<Long, String> failed = new HashMap<>();
     private Map<Long, String> failedInTheLastRound = Map.of();
 
     /** Needs one connection of the pool. Runs until it's closed. */
     public static Scheduler start(DataSource dataSource, CronParser cron) {
-        Scheduler scheduler = new Scheduler(new QueueDatabase(dataSource), cron);
+        return start(dataSource, cron, QueueEvents.NONE);
+    }
+
+    /** @param events hears of every due time that got its job, and of every gap */
+    public static Scheduler start(DataSource dataSource, CronParser cron, QueueEvents events) {
+        Scheduler scheduler = new Scheduler(new QueueDatabase(dataSource), cron, Guarded.of(events));
         scheduler.loop = Loop.start("scheduler", scheduler::step);
         return scheduler;
     }
 
     /** Doesn't start. For tests, which take the steps themselves. */
-    Scheduler(QueueDatabase database, CronParser cron) {
+    Scheduler(QueueDatabase database, CronParser cron, QueueEvents events) {
         this.database = database;
         this.cron = cron;
+        this.events = events;
     }
 
     /** Deals with the schedule that has been due for the longest time. Returns how long to wait before the next step. */
     Duration step() throws SQLException {
         current = null;
+        ran = 0;
+        gaps = 0;
         try {
             DueTimes due = database.inTransaction(this::dealWithTheOldest);
             if (due != null) {
+                for (int i = 0; i < ran; i++) {
+                    events.scheduleRan();
+                }
+                for (int i = 0; i < gaps; i++) {
+                    events.scheduleSkipped();
+                }
                 tellWhatWasSkipped(due);
                 return Duration.ZERO; // and the next one at once
             }
@@ -96,6 +116,7 @@ public final class Scheduler implements AutoCloseable {
             if (sql.recordRun(connection, current.id(), time)) { // false: it has run already
                 long id = sql.enqueue(connection, meaning.job()).orElseThrow(); // the job has no key that could be taken
                 sql.linkRun(connection, current.id(), time, id);
+                ran++;
             }
         }
         sql.advanceSchedule(connection, current.id(), due.next());
@@ -105,11 +126,13 @@ public final class Scheduler implements AutoCloseable {
     /** If somebody has triggered the schedule in the second of the first due time, that one has run, and the gap begins with the next. */
     private void recordGap(Statements sql, Connection connection, DueTimes.Skipped gap, CronTimes times) throws SQLException {
         if (sql.recordSkipped(connection, current.id(), gap.first(), gap.last(), gap.count())) {
+            gaps++;
             return;
         }
         Instant second = times.next(gap.first());
-        if (!second.isAfter(gap.last())) {
-            sql.recordSkipped(connection, current.id(), second, gap.last(), gap.count() == null ? null : gap.count() - 1);
+        if (!second.isAfter(gap.last())
+                && sql.recordSkipped(connection, current.id(), second, gap.last(), gap.count() == null ? null : gap.count() - 1)) {
+            gaps++;
         }
     }
 

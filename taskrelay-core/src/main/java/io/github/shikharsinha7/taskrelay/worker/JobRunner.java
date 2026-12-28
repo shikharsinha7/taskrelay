@@ -3,6 +3,9 @@ package io.github.shikharsinha7.taskrelay.worker;
 import io.github.shikharsinha7.taskrelay.JobHandler;
 import io.github.shikharsinha7.taskrelay.PermanentFailure;
 import io.github.shikharsinha7.taskrelay.TransactionalJobHandler;
+import io.github.shikharsinha7.taskrelay.metrics.QueueEvents;
+import io.github.shikharsinha7.taskrelay.metrics.QueueEvents.Outcome;
+import io.github.shikharsinha7.taskrelay.metrics.QueueEvents.Write;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.sql.Statements;
 import java.sql.Connection;
@@ -34,29 +37,32 @@ final class JobRunner {
     private final Map<String, JobHandler> plain;
     private final Map<String, TransactionalJobHandler> transactional;
     private final Map<String, Duration> maxRuntimes;
+    private final QueueEvents events;
 
     private boolean stopping; // guarded by this
 
     /** @param maxRuntimes by type of job. A type that isn't in here has no limit */
     JobRunner(QueueDatabase database, Heartbeater heartbeater, Map<String, JobHandler> plain,
-            Map<String, TransactionalJobHandler> transactional, Map<String, Duration> maxRuntimes) {
+            Map<String, TransactionalJobHandler> transactional, Map<String, Duration> maxRuntimes, QueueEvents events) {
         this.database = database;
         this.heartbeater = heartbeater;
         this.plain = Map.copyOf(plain);
         this.transactional = Map.copyOf(transactional);
         this.maxRuntimes = Map.copyOf(maxRuntimes);
+        this.events = events;
     }
 
     void run(ClaimedJob claim) {
         if (!plain.containsKey(claim.type()) && !transactional.containsKey(claim.type())) {
             log.warn("no handler for {}; giving it back for {} s", claim, UNKNOWN_TYPE_DELAY.toSeconds());
-            giveBack(claim, UNKNOWN_TYPE_DELAY);
+            events.unknownType(claim.queue(), claim.type());
+            giveBack(claim, UNKNOWN_TYPE_DELAY, Duration.ZERO);
             return;
         }
         RunningJob job = new RunningJob(claim, maxRuntimes.get(claim.type()), heartbeater.clock());
         if (!mayStart(job)) {
             log.info("{} was claimed just before this worker had to stop; giving it back", job);
-            giveBack(claim, Duration.ZERO);
+            giveBack(claim, Duration.ZERO, Duration.ZERO);
             return;
         }
         try {
@@ -64,8 +70,10 @@ final class JobRunner {
                     ? runPlain(plain.get(claim.type()), job)
                     : runTransactional(transactional.get(claim.type()), job);
             if (completed) {
+                events.attemptEnded(claim.queue(), claim.type(), Outcome.SUCCEEDED, job.ran());
                 log.debug("{} succeeded", job);
             } else {
+                events.fenced(Write.COMPLETE);
                 log.warn("{} was not this worker's any more when it was done; its result is thrown away", job);
                 noteThatWeCameBack(job);
             }
@@ -73,7 +81,7 @@ final class JobRunner {
             handlerEnded(job); // again, for a handler that never began, because there was no connection for it
             if (job.wasStopped() && !(e instanceof PermanentFailure)) {
                 log.info("{} was stopped because this worker is closing; giving it back ({})", job, e.toString());
-                giveBack(claim, Duration.ZERO);
+                giveBack(claim, Duration.ZERO, job.ran());
             } else {
                 failed(job, e);
             }
@@ -185,9 +193,14 @@ final class JobRunner {
             return;
         }
         if (status.isEmpty()) {
+            events.fenced(Write.FAIL);
             log.warn("{} failed, but it was not this worker's any more, or it had been completed already", job, reason);
             noteThatWeCameBack(job);
-        } else if (status.get().equals("dead")) {
+            return;
+        }
+        events.attemptEnded(job.claim().queue(), job.type(), Outcome.FAILED, job.ran());
+        if (status.get().equals("dead")) {
+            events.died(job.claim().queue(), job.type());
             log.error("{} failed and is dead", job, reason);
         } else {
             log.warn("{} failed and will be tried again", job, reason);
@@ -223,10 +236,15 @@ final class JobRunner {
     /**
      * Not a failure, so it costs no attempt: the worker is closing, or it is an old one that has met a job which only the new
      * ones know. If the job isn't ours any more, this changes nothing, like any other write.
+     *
+     * @param ran how long the handler was at it
      */
-    private void giveBack(ClaimedJob claim, Duration delay) {
+    private void giveBack(ClaimedJob claim, Duration delay, Duration ran) {
         try {
-            if (!database.run((sql, connection) -> sql.releaseLease(connection, claim, delay))) {
+            if (database.run((sql, connection) -> sql.releaseLease(connection, claim, delay))) {
+                events.attemptEnded(claim.queue(), claim.type(), Outcome.RELEASED, ran);
+            } else {
+                events.fenced(Write.RELEASE);
                 log.warn("{} was not this worker's any more when it was to be given back", claim);
                 noteThatWeCameBack(claim, "came back after losing its lease");
             }

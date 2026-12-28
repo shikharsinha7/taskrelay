@@ -6,6 +6,7 @@ import io.github.shikharsinha7.taskrelay.JobClient;
 import io.github.shikharsinha7.taskrelay.JobContext;
 import io.github.shikharsinha7.taskrelay.JobSpec;
 import io.github.shikharsinha7.taskrelay.background.Reaper;
+import io.github.shikharsinha7.taskrelay.support.Counts;
 import io.github.shikharsinha7.taskrelay.chaos.Fate.Odds;
 import io.github.shikharsinha7.taskrelay.chaos.Fate.What;
 import io.github.shikharsinha7.taskrelay.support.InvariantChecks;
@@ -79,6 +80,7 @@ final class ChaosRun {
     private final Map<Long, String> keyOfJob = new ConcurrentHashMap<>();
     private final Queue<HandlerRun> keyedRuns = new ConcurrentLinkedQueue<>();
     private final Map<String, Integer> foundOnWakingUp = new ConcurrentSkipListMap<>();
+    private final Counts counts = new Counts(); // of all workers together, the dead ones included, because they live in this process
 
     /** @param keys how many serialization keys share a third of the jobs. 0: no job has a key */
     ChaosRun(Kind kind, int jobs, int workers, Odds odds, WakeUp wakeUp, int keys, long seed) {
@@ -96,9 +98,10 @@ final class ChaosRun {
      * what the test itself has seen.
      *
      * @param countPerKey what the transactional handlers have counted, for each key
+     * @param counted     what the workers have told whoever counts
      */
     record Result(List<Long> enqueued, List<Row> jobs, List<Row> attempts, long effects, Map<String, List<Row>> violations,
-            Map<String, Long> countPerKey, long timesWorked, List<HandlerRun> keyedRuns, Duration time) {
+            Map<String, Long> countPerKey, long timesWorked, List<HandlerRun> keyedRuns, Map<String, Long> counted, Duration time) {
     }
 
     /** One run of a handler of a job with a key, from its first line to its last, in {@code System.nanoTime()}. */
@@ -114,7 +117,7 @@ final class ChaosRun {
         // The reaper is the one in the API's process, which never runs a job and so never freezes here. Without it, all workers can
         // be frozen at once, each until somebody takes its job, and nobody is left to do that.
         try (Quiet _ = new Quiet(); TestQueue queue = TestQueue.create(database, 20, 1); // a lease of one second
-                Reaper _ = Reaper.start(database.dataSource(), Duration.ofMillis(200))) {
+                Reaper _ = Reaper.start(database.dataSource(), Duration.ofMillis(200), counts)) {
             queue.execute("CREATE TABLE counts (key TEXT PRIMARY KEY, jobs INT NOT NULL)");
             queue.execute("INSERT INTO counts SELECT 'key-' || n, 0 FROM generate_series(1, ?) AS n", keys);
             queue.execute("CREATE TABLE effects (applied_at TIMESTAMPTZ NOT NULL DEFAULT now(), job_id BIGINT NOT NULL" + switch (kind) {
@@ -139,7 +142,7 @@ final class ChaosRun {
                     queue.rows("SELECT * FROM job_attempts ORDER BY job_id, attempt_no"),
                     queue.row("SELECT count(*) AS n FROM effects").number("n"), violations(),
                     queue.rows("SELECT key, jobs FROM counts").stream().collect(Collectors.toMap(row -> row.text("key"), row -> row.number("jobs"))),
-                    timesWorked.sum(), List.copyOf(keyedRuns), Duration.between(start, Instant.now()));
+                    timesWorked.sum(), List.copyOf(keyedRuns), counts.all(), Duration.between(start, Instant.now()));
         }
     }
 
@@ -184,7 +187,7 @@ final class ChaosRun {
     private void startAMachine(TestQueue queue) throws IOException {
         Machine machine = new Machine(database);
         running.add(machine);
-        machine.start(worker -> register(worker.queues(queue.name()), machine, queue));
+        machine.start(worker -> register(worker.queues(queue.name()).events(counts), machine, queue));
     }
 
     private void register(Worker.Builder worker, Machine machine, TestQueue queue) {

@@ -238,7 +238,7 @@ class PurgeStatementTest {
     @Test
     void workersThatAreLongGoneAreDeleted() throws SQLException {
         for (String worker : List.of("alive", "killed", "stopped", "stopped_today")) {
-            queue.sql("worker_beat").set("worker_id", worker).set("queues", "default").update();
+            queue.sql("worker_beat").set("worker_id", worker).set("queues", new String[] {"default"}).update();
         }
         queue.sql("worker_stop").set("worker_id", "stopped").update();
         queue.sql("worker_stop").set("worker_id", "stopped_today").update();

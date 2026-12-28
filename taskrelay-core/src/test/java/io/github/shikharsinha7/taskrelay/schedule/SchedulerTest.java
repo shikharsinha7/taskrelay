@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
+import io.github.shikharsinha7.taskrelay.metrics.QueueEvents;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.sql.SqlFile;
 import io.github.shikharsinha7.taskrelay.sql.Statements;
@@ -45,7 +46,7 @@ class SchedulerTest {
     void newScheduler() throws SQLException {
         database = TestDatabase.createMigrated();
         queue = TestQueue.create(database);
-        scheduler = new Scheduler(new QueueDatabase(database.dataSource()), new TestCron());
+        scheduler = new Scheduler(new QueueDatabase(database.dataSource()), new TestCron(), QueueEvents.NONE);
     }
 
     @Test
@@ -160,7 +161,7 @@ class SchedulerTest {
                 }
                 return database.connect();
             }
-        }), new TestCron());
+        }), new TestCron(), QueueEvents.NONE);
         queue.schedule("every PT24H", "date_trunc('day', now(), 'UTC')");
         assertThat(unlucky.step()).isEqualTo(Duration.ZERO);
 
@@ -202,7 +203,7 @@ class SchedulerTest {
     void theTimeIsTheDatabases() throws SQLException {
         String tomorrow = BrokenSql.changing("schedule_due", "now() AS db_now", "now() + interval '1 day' AS db_now");
         Scheduler inTheFuture = new Scheduler(new QueueDatabase(database.dataSource(), new Statements(SqlFile.parse(tomorrow)),
-                QueueDatabase.DEFAULT_LIMIT), new TestCron());
+                QueueDatabase.DEFAULT_LIMIT), new TestCron(), QueueEvents.NONE);
         long schedule = queue.schedule("every PT24H", "date_trunc('day', now(), 'UTC')", Map.of("grace_seconds", 1_000_000));
 
         assertThat(inTheFuture.step()).isEqualTo(Duration.ZERO);

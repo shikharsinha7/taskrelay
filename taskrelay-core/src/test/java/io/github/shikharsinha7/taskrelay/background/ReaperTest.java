@@ -3,6 +3,7 @@ package io.github.shikharsinha7.taskrelay.background;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import io.github.shikharsinha7.taskrelay.metrics.QueueEvents;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.support.TestDatabase;
 import io.github.shikharsinha7.taskrelay.support.TestQueue;
@@ -40,7 +41,7 @@ class ReaperTest {
     @Test
     void aFullPassIsFollowedByAnotherAtOnce() throws SQLException {
         expired(5);
-        Reaper reaper = new Reaper(new QueueDatabase(database.dataSource()), INTERVAL, 2);
+        Reaper reaper = new Reaper(new QueueDatabase(database.dataSource()), INTERVAL, 2, QueueEvents.NONE);
 
         assertThat(reaper.reap()).as("two of five").isEqualTo(Duration.ZERO);
         assertThat(reaper.reap()).as("two of three").isEqualTo(Duration.ZERO);
@@ -58,7 +59,7 @@ class ReaperTest {
         try (ExecutorService threads = Executors.newFixedThreadPool(4)) {
             for (int i = 0; i < 4; i++) {
                 done.add(threads.submit(() -> {
-                    Reaper reaper = new Reaper(new QueueDatabase(database.dataSource()), INTERVAL, 50);
+                    Reaper reaper = new Reaper(new QueueDatabase(database.dataSource()), INTERVAL, 50, QueueEvents.NONE);
                     together.await();
                     for (int pass = 0; pass < 20; pass++) {
                         reaper.reap();

@@ -1,5 +1,7 @@
 package io.github.shikharsinha7.taskrelay.background;
 
+import io.github.shikharsinha7.taskrelay.metrics.Guarded;
+import io.github.shikharsinha7.taskrelay.metrics.QueueEvents;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import io.github.shikharsinha7.taskrelay.sql.Statements;
 import io.github.shikharsinha7.taskrelay.sql.Statements.FinishedJob;
@@ -54,6 +56,7 @@ public final class Purge implements AutoCloseable {
     private final Duration keepRuns;
     private final Duration interval;
     private final int rowsPerBatch;
+    private final QueueEvents events;
     private Loop loop;
 
     /** What is left to do in this round. */
@@ -71,24 +74,30 @@ public final class Purge implements AutoCloseable {
      * @param keepRuns how long the run of a schedule stays after it was due
      */
     public static Purge start(DataSource dataSource, Duration keepJobs, Duration keepRuns, Duration interval) {
+        return start(dataSource, keepJobs, keepRuns, interval, QueueEvents.NONE);
+    }
+
+    /** @param events hears of what was deleted */
+    public static Purge start(DataSource dataSource, Duration keepJobs, Duration keepRuns, Duration interval, QueueEvents events) {
         for (Duration time : List.of(keepJobs, keepRuns)) {
             if (time.compareTo(SHORTEST_TIME_TO_KEEP) < 0) {
                 throw new IllegalArgumentException("finished jobs and old runs have to be kept for a minute at least, not for " + time);
             }
         }
-        Purge purge = new Purge(new QueueDatabase(dataSource), keepJobs, keepRuns, interval, ROWS_PER_BATCH);
+        Purge purge = new Purge(new QueueDatabase(dataSource), keepJobs, keepRuns, interval, ROWS_PER_BATCH, Guarded.of(events));
         log.info("finished jobs are deleted after {}, runs of schedules after {}", keepJobs, keepRuns);
         purge.loop = Loop.start("purge", purge::step);
         return purge;
     }
 
     /** Doesn't start. For tests, which take the steps themselves. */
-    Purge(QueueDatabase database, Duration keepJobs, Duration keepRuns, Duration interval, int rowsPerBatch) {
+    Purge(QueueDatabase database, Duration keepJobs, Duration keepRuns, Duration interval, int rowsPerBatch, QueueEvents events) {
         this.database = database;
         this.keepJobs = keepJobs;
         this.keepRuns = keepRuns;
         this.interval = interval;
         this.rowsPerBatch = rowsPerBatch;
+        this.events = events;
     }
 
     /** Old jobs that the last whole round couldn't delete. */
@@ -143,7 +152,9 @@ public final class Purge implements AutoCloseable {
         List<FinishedJob> jobs = sql.findFinished(connection, keepJobs, after, size);
         if (!jobs.isEmpty()) {
             try {
-                keptSoFar = keptSoFar.plus(sql.purgeFinished(connection, jobs, keepJobs));
+                PurgedBatch batch = sql.purgeFinished(connection, jobs, keepJobs);
+                events.purged(batch.deleted(), 0, 0);
+                keptSoFar = keptSoFar.plus(batch);
                 batchSize = Math.min(2 * size, rowsPerBatch);
             } catch (SQLException e) {
                 if (!isAboutTheJobs(e)) {
@@ -173,11 +184,13 @@ public final class Purge implements AutoCloseable {
     }
 
     private boolean runs(Statements sql, Connection connection) throws SQLException {
-        return sql.purgeRuns(connection, keepRuns, RUNS_KEPT, rowsPerBatch) == rowsPerBatch;
+        int deleted = sql.purgeRuns(connection, keepRuns, RUNS_KEPT, rowsPerBatch);
+        events.purged(0, deleted, 0);
+        return deleted == rowsPerBatch;
     }
 
     private boolean workers(Statements sql, Connection connection) throws SQLException {
-        sql.purgeWorkers(connection, KEEP_WORKERS);
+        events.purged(0, 0, sql.purgeWorkers(connection, KEEP_WORKERS));
         return false;
     }
 

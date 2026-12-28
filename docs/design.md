@@ -154,60 +154,63 @@ plan; the rest came up while writing this document.
 |---|---|---|---|
 | T-F-1 | Worker killed in the middle of a job | The lease stops being renewed. When it expires, any node's reaper puts the job back with backoff, or marks it `dead` if no attempts are left. The attempt ends `lease_expired` | `taskrelay_leases_expired_total` |
 | T-F-2 | Worker freezes past its lease, then wakes up (a zombie) | Its next write matches no row. A transactional effect rolls back; the attempt becomes `fenced`. A plain effect may have happened twice | `taskrelay_fenced_total` |
-| T-F-3 | Handler throws | Back to `queued` with backoff; `dead` after `max_attempts` | Failure and dead counters |
-| T-F-4 | Handler hangs while heartbeats go on | With a limit (`max_runtime`): the handler is interrupted and its lease isn't renewed any more. If it stops, its job fails at once and is tried again. If it doesn't, the reaper takes the job back when the lease ends. Either way the job says that it was the limit. Without a limit it hangs until its worker ends | Age of the oldest running job; `last_error` |
+| T-F-3 | Handler throws | Back to `queued` with backoff; `dead` after `max_attempts` | `taskrelay_attempts_total{outcome="failed"}`, `taskrelay_dead_total` |
+| T-F-4 | Handler hangs while heartbeats go on | With a limit (`max_runtime`): the handler is interrupted and its lease isn't renewed any more. If it stops, its job fails at once and is tried again. If it doesn't, the reaper takes the job back when the lease ends. Either way the job says that it was the limit. Without a limit it hangs until its worker ends | `taskrelay_oldest_running_age_seconds` without a limit, `taskrelay_over_limit_total` with one; `last_error` |
 | T-F-5 | Database unreachable for less than a lease | The next heartbeat succeeds; nothing is lost | `taskrelay_heartbeat_failures_total` |
-| T-F-6 | Database unreachable for longer than a lease | The worker stops starting work and interrupts its handlers at its own deadline (self-fencing). Afterwards its writes match, or return 0 rows | Same, plus connection errors |
-| T-F-7 | PostgreSQL restarts during a claim | The claim is one statement: it happened or it didn't. If the worker never hears of it, the lease expires | Connection errors |
-| T-F-8 | The completion commits but the worker loses the connection before it knows | Its follow-up write returns 0 rows, because the job is no longer `running`. It must not redo the effect | Fenced count after a connection drop |
+| T-F-6 | Database unreachable for longer than a lease | The worker stops starting work and interrupts its handlers at its own deadline (self-fencing). Afterwards its writes match, or return 0 rows | `taskrelay_heartbeat_failures_total` first, then `taskrelay_leases_expired_total`; the numbers that come from the database are `NaN` |
+| T-F-7 | PostgreSQL restarts during a claim | The claim is one statement: it happened or it didn't. If the worker never hears of it, the lease expires | The poller's error in the worker's log. A claim nobody has heard of ends as `taskrelay_leases_expired_total` |
+| T-F-8 | The completion commits but the worker loses the connection before it knows | Its follow-up write returns 0 rows, because the job is no longer `running`. It must not redo the effect | `taskrelay_fenced_total{op="fail"}` after a connection drop |
 | T-F-9 | Clocks disagree between workers and the database | No effect. Leases are computed and compared by the database; workers only measure elapsed time | – |
-| T-F-10 | A dependency goes down and thousands of jobs fail together | Backoff with jitter spreads the retries; an operator can pause the queue. During the pause the backoffs run out, so after it everything that is due can start at once | Failure rate |
-| T-F-11 | Low-priority jobs starve behind high-priority ones | They wait, for ever if more urgent ones never stop coming. Documented; use few levels, or a queue of their own | Oldest ready age |
-| T-F-12 | A job that kills the JVM every time | Every attempt was counted at claim; it ends `dead` with "lease expired" | Dead counter |
-| T-F-13 | A job that throws the same error every time | Retried to `max_attempts` (about 7.7 h at the defaults, computed). A bad request should throw `PermanentFailure` and go straight to `dead` | Dead counter, `last_error` |
+| T-F-10 | A dependency goes down and thousands of jobs fail together | Backoff with jitter spreads the retries; an operator can pause the queue. During the pause the backoffs run out, so after it everything that is due can start at once | `taskrelay_attempts_total{outcome="failed"}`: its rate |
+| T-F-11 | Low-priority jobs starve behind high-priority ones | They wait, for ever if more urgent ones never stop coming. Documented; use few levels, or a queue of their own | `taskrelay_oldest_ready_age_seconds` |
+| T-F-12 | A job that kills the JVM every time | Every attempt was counted at claim; it ends `dead` with "lease expired" | `taskrelay_dead_total` |
+| T-F-13 | A job that throws the same error every time | Retried to `max_attempts` (about 7.7 h at the defaults, computed). A bad request should throw `PermanentFailure` and go straight to `dead` | `taskrelay_dead_total`, `last_error` |
 | T-F-14 | Huge payload | `413 PAYLOAD_TOO_LARGE` above 64 KiB | – |
-| T-F-15 | Dead row versions pile up and slow the claim | Purge, per-table autovacuum settings, `fillfactor` | Claim latency, dead tuples |
-| T-F-16 | A forgotten open transaction stops vacuum from cleaning anything | `idle_in_transaction_session_timeout` ends it | Age of the oldest transaction |
-| T-F-17 | Connection pool too small: heartbeats wait and healthy jobs are reaped | Pool size = handler threads + 5 | Pool pending threads; expired leases without crashes |
+| T-F-15 | Dead row versions pile up and slow the claim | Purge, per-table autovacuum settings, `fillfactor` | `taskrelay_claim_duration_seconds`, `taskrelay_table_dead_rows` |
+| T-F-16 | A forgotten open transaction stops vacuum from cleaning anything | `idle_in_transaction_session_timeout` ends it | `taskrelay_oldest_transaction_age_seconds` |
+| T-F-17 | Connection pool too small: heartbeats wait and healthy jobs are reaped | Pool size = handler threads + 6 | `hikaricp_connections_pending`; `taskrelay_leases_expired_total` without crashes |
 | T-F-18 | PgBouncer in transaction mode | Works by design: no session locks, no `LISTEN`. Not tested | – |
 | T-F-19 | A cron time that daylight saving skips or repeats | It runs whenever the clock on the wall shows that time: not at all on the day it's missing, and twice on the day it comes twice (section 6) | The schedule's `runs` |
-| T-F-20 | Two schedulers reach the same due time | Row locks and the slot's primary key: one fires | `taskrelay_schedule_runs_total` |
-| T-F-21 | Replaying thousands of dead jobs floods what killed them | Bulk replay spreads `run_at` over `spread_seconds` | Claim rate |
-| T-F-22 | No scheduler ran for hours, or for a week | The schedule's missed-run policy decides, once for the whole outage: catch up, only the latest, or only what's still fresh. The work doesn't grow with the outage | `SKIPPED_MISSED` slots |
+| T-F-20 | Two schedulers reach the same due time | Row locks and the slot's primary key: one fires | `taskrelay_schedule_runs_total` twice as fast as it should be; the schedule's `runs` |
+| T-F-21 | Replaying thousands of dead jobs floods what killed them | Bulk replay spreads `run_at` over `spread_seconds` | `taskrelay_jobs_claimed_total`: its rate |
+| T-F-22 | No scheduler ran for hours, or for a week | The schedule's missed-run policy decides, once for the whole outage: catch up, only the latest, or only what's still fresh. The work doesn't grow with the outage | `taskrelay_schedules_behind` during the outage, `taskrelay_schedule_runs_total{outcome="skipped"}` after it |
 | T-F-23 | A producer retries and enqueues twice | The existing job comes back, marked `deduplicated` | – |
-| T-F-24 | No node is running, so nothing reaps | Expired leases wait. The first node back catches up, 500 per pass | `taskrelay_expired_running_jobs` |
-| T-F-25 | A handler ignores the interrupt at shutdown | Its job is not released, because its effect may still happen. A transactional handler loses its connection after 2 s, so its effect can't. The lease expires | Expired leases during deploys |
+| T-F-24 | No node is running, so nothing reaps | Expired leases wait. The first node back catches up, 500 per pass | No number at all: `absent()`. If only the workers are gone: `taskrelay_workers_alive` |
+| T-F-25 | A handler ignores the interrupt at shutdown | Its job is not released, because its effect may still happen. A transactional handler loses its connection after 2 s, so its effect can't. The lease expires | `taskrelay_leases_expired_total` during deploys |
 | T-F-26 | A worker claims a job type it doesn't know (rolling deploy) | Given back for 30 s; never `dead` | `taskrelay_unknown_type_total` |
-| T-F-27 | Claiming more jobs than there are free slots | Doesn't happen: the batch size is the number of free slots | Expired leases far above crashes |
-| T-F-28 | One hot `serialization_key` with a deep backlog | The keyed claim walks past the blocked jobs. A known limit | Claim latency |
-| T-F-29 | A heartbeat goes out while the same job's completion is committing | It finds the row locked, or finds nothing, which looks like a lost lease. The runner takes the job off the heartbeat list first, and a heartbeat never waits for a lock | A healthy job interrupted |
-| T-F-30 | An interrupt meant for one job arrives when the thread has moved on to the next | Interrupting and finishing a job are mutually exclusive, and the interrupt flag is cleared between jobs | The wrong job fails |
+| T-F-27 | Claiming more jobs than there are free slots | Doesn't happen: the batch size is the number of free slots | `taskrelay_leases_expired_total` far above crashes |
+| T-F-28 | One hot `serialization_key` with a deep backlog | The keyed claim walks past the blocked jobs. A known limit | `taskrelay_oldest_ready_age_seconds`, which counts jobs that wait for their key; `taskrelay_claim_duration_seconds` |
+| T-F-29 | A heartbeat goes out while the same job's completion is committing | It finds the row locked, or finds nothing, which looks like a lost lease. The runner takes the job off the heartbeat list first, and a heartbeat never waits for a lock | A healthy job that says in `last_error` that it was taken away |
+| T-F-30 | An interrupt meant for one job arrives when the thread has moved on to the next | Interrupting and finishing a job are mutually exclusive, and the interrupt flag is cleared between jobs | A job that fails with an `InterruptedException` though nobody had a reason to interrupt it |
 | T-F-31 | An `Idempotency-Key` comes back with a different job | `422 IDEMPOTENCY_KEY_REUSED`; nothing is enqueued | – |
 | T-F-32 | The machine is suspended (laptop lid, VM pause) | On Linux the monotonic clock stops too, so the worker's own deadline doesn't notice. The token does: its next write returns 0 rows | `taskrelay_fenced_total` |
 | T-F-33 | Purging jobs that cron slots still point to | The slot stays, its link becomes NULL. Fast only because of the index in section 3. `v_schedule_runs_linked` knows how far the purge has come, and doesn't report it | – |
 | T-F-34 | A dead job is replayed, but a newer job has taken its `dedupe_key` | The unique index refuses it (`23505`) and the job stays dead. The caller learns which job has the key; over HTTP that's `409 DEDUPE_KEY_TAKEN`. A bulk replay skips such jobs instead of failing as a whole | – |
-| T-F-35 | One odd job makes a statement that handles many jobs fail | The reaper would stop for every job. The one known way to do it, a backoff that overflows after 1,024 attempts, is closed in `retry_delay()` | Expired running jobs |
+| T-F-35 | One odd job makes a statement that handles many jobs fail | The reaper would stop for every job. The one known way to do it, a backoff that overflows after 1,024 attempts, is closed in `retry_delay()` | `taskrelay_expired_running_jobs` |
 | T-F-36 | Two producers hold transactions open and enqueue the same keys in opposite orders | A deadlock. PostgreSQL ends one of them with `40P01`; its transaction rolls back, job and business data together, and the producer retries it | Errors at the producer |
 | T-F-37 | One of the queue's own statements waits too long: behind a lock on the whole table, or for an answer that got lost | After 5 s PostgreSQL is asked to cancel it; if the network is silent too, the driver gives the connection up. A handler's own SQL has no limit | Errors in the worker's log |
 | T-F-38 | A transactional handler commits by itself, or asks for a stricter isolation level | Refused. A commit of its own would survive a rejected completion; in REPEATABLE READ the completion fails once a heartbeat has changed the job's row | The job fails with `UnsupportedOperationException` |
-| T-F-39 | A worker freezes with its handler's transaction open, and that transaction has a foreign key to its job | The reaper and the claim take `FOR NO KEY UPDATE`, which goes together with a foreign key's lock. `FOR UPDATE` would step over the job for as long as the frozen worker stays connected | Expired running jobs |
-| T-F-40 | A worker that is shutting down is killed before it has given its jobs back | As after any crash: the leases end, and the attempts count. Avoided by giving it more time than it needs | Expired leases during deploys |
+| T-F-39 | A worker freezes with its handler's transaction open, and that transaction has a foreign key to its job | The reaper and the claim take `FOR NO KEY UPDATE`, which goes together with a foreign key's lock. `FOR UPDATE` would step over the job for as long as the frozen worker stays connected | `taskrelay_expired_running_jobs` |
+| T-F-40 | A worker that is shutting down is killed before it has given its jobs back | As after any crash: the leases end, and the attempts count. Avoided by giving it more time than it needs | `taskrelay_leases_expired_total` during deploys |
 | T-F-41 | A queue is paused while a worker is claiming from it | That claim has seen the queue as it was and may still take its jobs, just after the pause has returned. Every claim that begins later takes nothing | `depth.running` in the answer to the pause, and again a moment later |
-| T-F-42 | A type of job with a high priority is down, and all its jobs wait for their next attempt in front of the others | The claim visits one priority after the other and reads only ready jobs, so the backlog doesn't slow it down (section 7) | Claim latency |
+| T-F-42 | A type of job with a high priority is down, and all its jobs wait for their next attempt in front of the others | The claim visits one priority after the other and reads only ready jobs, so the backlog doesn't slow it down (section 7) | `taskrelay_claim_duration_seconds` |
 | T-F-43 | A worker freezes with a keyed job past its lease, and wakes up while the next job of the key is at work | Two handlers of one key, although only one job is `running`. In a transactional handler the late one's work is rolled back, and the next one waits at the rows it has locked. Other work can mix (section 6) | `taskrelay_fenced_total` |
-| T-F-44 | One schedule can't be dealt with: a cron expression or a time zone that somebody has mistyped in SQL | Its transaction fails, and no other. It stays due, is stepped over, and is tried again every second until it's repaired | The log, once; `problem` in the API; `v_overdue_schedules` |
-| T-F-45 | The last run is still going when the next one is due, or the queue is paused for a day | The next job is enqueued all the same. Jobs can overlap, and after a pause all of them start (section 7) | Queue depth |
+| T-F-44 | One schedule can't be dealt with: a cron expression or a time zone that somebody has mistyped in SQL | Its transaction fails, and no other. It stays due, is stepped over, and is tried again every second until it's repaired | The log, once; `problem` in the API; `taskrelay_schedules_behind`; `v_overdue_schedules` |
+| T-F-45 | The last run is still going when the next one is due, or the queue is paused for a day | The next job is enqueued all the same. Jobs can overlap, and after a pause all of them start (section 7) | `taskrelay_queue_depth` |
 | T-F-46 | Somebody changes, triggers or deletes a schedule while a scheduler is at it | They wait for the row, a few milliseconds, and then see what the scheduler has left behind. A scheduler never waits, it steps over a locked row | – |
 | T-F-47 | A schedule is switched on again after a month, or gets another expression or time zone | It begins anew: the next run is the first one from now on, and no policy asks about the time in between | – |
 | T-F-48 | A schedule is triggered by hand in the second of a due time, or twice in one second | One run and one job. Whoever triggers second hears `"deduplicated": true` and which job it is | – |
 | T-F-49 | A scheduler dies in the middle of a step, or never hears that its commit has gone through | One transaction: either all of the step has happened or nothing. The next scheduler that looks does it, or finds it done | – |
-| T-F-50 | A scheduler freezes in the middle of a step and wakes up later | Its schedule stands still, and no other. Once PostgreSQL has ended the transaction (`idle_in_transaction_session_timeout`, 60 s in Compose), another scheduler does the step, and the policy decides if the schedule is behind by more than its grace by then. The frozen one finds its transaction gone. Until then, whoever changes, triggers or deletes this schedule over HTTP gets `503 TRY_AGAIN` after five seconds. **PostgreSQL's own default for that timeout is never**, so set it | `v_overdue_schedules` |
-| T-F-51 | A handler ignores the interrupt at its limit, or after a lost lease | Nobody can end it. Java can't stop a thread, so its slot is lost until the handler ends by itself or the process does. The job isn't: another worker does it once the lease is over. If all slots are lost, the worker's health is `DOWN` | The log, with the place where the handler is; `/actuator/health` |
-| T-F-52 | A transactional handler hangs inside a SQL statement, at its limit or at a shutdown | The JDBC driver doesn't notice an interrupt. 2 s after it the worker closes the connection, and the handler gets an exception | The log |
+| T-F-50 | A scheduler freezes in the middle of a step and wakes up later | Its schedule stands still, and no other. Once PostgreSQL has ended the transaction (`idle_in_transaction_session_timeout`, 60 s in Compose), another scheduler does the step, and the policy decides if the schedule is behind by more than its grace by then. The frozen one finds its transaction gone. Until then, whoever changes, triggers or deletes this schedule over HTTP gets `503 TRY_AGAIN` after five seconds. **PostgreSQL's own default for that timeout is never**, so set it | `taskrelay_schedules_behind`, `taskrelay_oldest_transaction_age_seconds`; `v_overdue_schedules` |
+| T-F-51 | A handler ignores the interrupt at its limit, or after a lost lease | Nobody can end it. Java can't stop a thread, so its slot is lost until the handler ends by itself or the process does. The job isn't: another worker does it once the lease is over. If all slots are lost, the worker's health is `DOWN` | `taskrelay_slots_stuck`; `/actuator/health`, once all slots are lost; the log, with the place where the handler is |
+| T-F-52 | A transactional handler hangs inside a SQL statement, at its limit or at a shutdown | The JDBC driver doesn't notice an interrupt. 2 s after it the worker closes the connection, and the handler gets an exception | `taskrelay_over_limit_total`; the log |
 | T-F-53 | A worker is killed, or closes a handler's connection, while PostgreSQL is working on a statement of it | PostgreSQL doesn't look whether anybody is still there. The session goes on until the statement is over and keeps its row locks, and the same job waits for them at its next attempt. With `client_connection_check_interval` it looks: every 5 s in Compose. **PostgreSQL's own default is never**, so set it | Sessions in `pg_stat_activity` without a client; `log_lock_waits` |
-| T-F-54 | A finished job can't be deleted, because a table of the application refers to it, or for a reason nobody has thought of | It's left out, or the batch gets smaller until it's alone and is stepped over. All others are deleted. The next round tries again | The log, once for each reason |
+| T-F-54 | A finished job can't be deleted, because a table of the application refers to it, or for a reason nobody has thought of | It's left out, or the batch gets smaller until it's alone and is stepped over. All others are deleted. The next round tries again | `taskrelay_purge_kept_jobs`; the log, once for each reason, with the table |
 | T-F-55 | A client repeats a request after its job was purged | It creates a second job. The retention is how long an `Idempotency-Key` is good for, counted from the end of the job | Can't be noticed afterwards: the key is gone |
 | T-F-56 | An old run of a schedule is purged, and its due time comes again | Doesn't happen by itself: rows from `next_run_at` on stay, and so do those of the current second. If somebody sets `next_run_at` back by hand, further than the rows go, those due times run again | – |
+| T-F-57 | The code that counts what happens throws an exception, or the table `workers` is locked | No job notices. What a counter throws is caught and logged once, and a worker's sign of life has a thread and a connection of its own | The log; `taskrelay_workers_alive` |
+| T-F-58 | Every process reports the depth of the queues, or the database is down and the last numbers stay | Only a process without a worker reports what the database says, and without a database it says `NaN` (section 7) | – |
+| T-F-59 | A client makes up a new type for every job, and every type becomes a time series | Labels have a limit: types that have a handler, a hundred queues, and `other` | `taskrelay_unknown_type_total` |
 
 ## 6. API
 
@@ -233,8 +236,11 @@ without a worker, because requests there would share the connection pool with th
 | `PATCH /v1/schedules/{id}` | Change what the body says and nothing else | `200` | W6.3 |
 | `DELETE /v1/schedules/{id}` | Delete it with the record of its runs. Its jobs stay | `204` | W6.3 |
 | `POST /v1/schedules/{id}/trigger` | Run it now, at most once per second | `202`, or `200` with `"deduplicated": true` | W6.3 |
-| `GET /v1/stats` | Depth, oldest ready age, workers alive | `200` | week 7 |
-| `GET /actuator/health`, `/actuator/prometheus` | Operations, no token | `200` | P2, week 7 |
+| `GET /actuator/health`, `/actuator/prometheus` | Operations, no token | `200` | P2, W7.3 |
+
+The plan also had a `GET /v1/stats`, with the depth, the age of the oldest ready job and the workers alive. It isn't
+built. `GET /v1/queues` has the depth since week 5, and the rest is among the metrics, so it would have been a second
+place for the same numbers.
 
 **Limits.** Payload 64 KiB of JSON; store a reference to anything bigger. Priority from -10 to 10, higher first, default
 0. `max_attempts` from 1 to 100, default from the queue. Keys and type names up to 200 characters. A request body can
@@ -583,8 +589,9 @@ connection from beginning to end. For a plain one it holds none while the handle
   cronParser)`. More under "Cron schedules" below.
 - **Purge:** one thread, every 10 minutes, and without a rest as long as there is something to delete. The app starts
   one in every process. More under "Purge" below.
-- **Connections:** handler threads + 5 (poller, heartbeater, reaper, scheduler, purge). The runner never holds two at
-  once. The app refuses to start a worker whose pool is smaller.
+- **Sign of life:** one thread, every 10 s, writes into `workers` that this worker is there. For the metrics only.
+- **Connections:** handler threads + 6 (poller, heartbeater, reaper, sign of life, scheduler, purge). The runner never
+  holds two at once. The app refuses to start a worker whose pool is smaller.
 - **Roles:** `taskrelay.worker.enabled` decides whether a process of the app runs jobs. In Compose the API doesn't, and
   two worker containers do.
 
@@ -697,14 +704,14 @@ none.
 (rule 7) it changes twelve things: both claims visit one priority after the other (below); a claim reads the lease
 length from the queue's row instead of being told; `enqueue` takes the caller's `max_attempts`; a delay is added to the
 database's clock instead of the caller's; `claim_keyed` respects a paused queue (the plan's version kept handing out
-keyed jobs); `metrics_depth` counts each status from its own partial index (the plan's version read every finished job,
-86 ms for a million of them in the build sandbox); two nodes can purge at once without waiting for each other's jobs,
-and one job that can't be deleted doesn't stop the others (see "Purge" above); the reaper repeats what a living worker
-has noted about its attempt instead of presuming it dead; `heartbeat` fails at once on a locked row instead of waiting;
-the claims, the heartbeat and the reaper lock rows with `FOR NO KEY UPDATE` instead of `FOR UPDATE` (T-F-39); a job that
-is released at once keeps its `run_at`, and with it its place in the queue. The plan set it to now, so every deploy
-would have sent the jobs it interrupted, which are the long ones, to the end of the line. And a replay counts from the
-job's own budget (see "Replay" above).
+keyed jobs); `metrics_queues` does the work of two of the plan's statements and reads neither the whole table nor each
+finished job (see "Metrics" below); two nodes can purge at once without waiting for each other's jobs, and one job that
+can't be deleted doesn't stop the others (see "Purge" above); the reaper repeats what a living worker has noted about
+its attempt instead of presuming it dead; `heartbeat` fails at once on a locked row instead of waiting; the claims, the
+heartbeat and the reaper lock rows with `FOR NO KEY UPDATE` instead of `FOR UPDATE` (T-F-39); a job that is released at
+once keeps its `run_at`, and with it its place in the queue. The plan set it to now, so every deploy would have sent the
+jobs it interrupted, which are the long ones, to the end of the line. And a replay counts from the job's own budget (see
+"Replay" above).
 
 **One priority after the other.** The claim index is ordered by queue, priority, `run_at` and id. The plan's claim read
 it from the top until it had enough ready jobs, and that has a trap. When a type of job with a high priority fails, all
@@ -887,6 +894,61 @@ effect is missing, or that of a later slot, it's reported. That's stricter than 
 has lost its job is noticed now, and if nothing was ever purged, every missing job is. What the queries can't see is a
 job that got lost and would have been purged by now anyway.
 
+**Metrics** (W7.3). [metrics.md](metrics.md) lists them and says what each is good for. This is how they come about.
+
+*The core has an interface, `QueueEvents`, and no Micrometer.* It says what has happened: a claim, the end of an
+attempt, a lease that expired, a write that was refused. The app's `QueueMetrics` turns that into counters. Everything
+is told after the commit. A counter that is ahead of the database because of a rollback would never come back. One that
+is behind, because the process was killed in between, is rare and harmless (metrics.md has the list).
+
+*Whatever is behind the interface, no job suffers.* It's called on the threads that renew the leases and complete the
+jobs. What it throws is caught and logged once. It must not block, and nothing can protect the queue from that, so the
+interface says it.
+
+*What the whole database knows comes from one process.* The depth of a queue is the same whoever asks. If every worker
+reported it, `sum()` would multiply it. So `DatabaseGauges` runs only in a process without a worker. It asks every 5 s
+in a loop of its own, and a scrape reads what it has found. So ten people who look at the dashboard cost the database
+nothing, and a scrape needs no connection. If the database is down or a look hangs, the numbers become `NaN` after 15 s
+at most.
+
+*What "ready" means.* A paused queue has no ready jobs: somebody has decided that they wait, and an alarm would tell
+them what they know. That it's paused is a number of its own. A job whose serialization key is busy is ready. The claim
+would skip it, but nobody has decided that, and a hot key with a deep backlog is just what one wants to hear about
+(T-F-28).
+
+*The statement.* The plan had one for the depth and one for the oldest ready job. The second read the whole table, to
+find out that nothing was waiting: 53 to 90 ms with 1.3 million jobs in the build sandbox. `metrics_queues` answers both
+at once, with a row for every queue, also for an empty one. For the oldest it goes from one priority to the next, like
+the claim, and reads one job in each, which takes about 2 ms with 22 queues. Counting is what costs: with 200,000 jobs
+waiting and 300,000 dead ones the whole statement took 83 ms, every five seconds, in one process. If that's too much,
+ask less often (`taskrelay.metrics.every`).
+
+*It was slow at first, and only under load.* A comparison with the code before week 7 showed that PostgreSQL used 9 %
+more CPU time. Each look took 0.5 to 1 s, and nearly all of that was spent compiling the plan to machine code.
+PostgreSQL does that for plans that look expensive, and this one did: nobody ever analyzes a table as small as `queues`,
+so it guessed a thousand queues, and counted jobs for each. `without_jit` switches that off for this one transaction,
+and then the difference was gone. The numbers are in STATUS.md.
+
+*Counting had a price too,* and only young workers paid it. The first version put each counter together again for every
+job, and passed each call through a `java.lang.reflect.Proxy`. Once the JVM has compiled that it costs nothing. Before,
+the first 2,500 jobs of a worker cost 4.2 s of CPU time instead of 3.7 s. `chaos.sh` noticed, because 39 workers start
+there within six minutes and none gets old. The counters are kept in a map now, `Guarded` is written by hand, and it's
+3.5 s. What is left is the start: 9.1 s of CPU time until a worker is ready, and 8.6 s before week 7, because the library
+for Prometheus has many classes to load. (Build sandbox, five workers each.)
+
+*A worker's sign of life* has a thread and a connection of its own. The plan had it beside the heartbeats. Then a lock
+on the table `workers`, which is only there for the dashboard, could have cost jobs their leases. It also says goodbye
+there: a worker that closes waits one second for it at most. One that is killed says nothing and counts for up to half a
+minute more.
+
+*Labels have a limit.* Types and names of schedules are made up by callers, and each value is a time series in this
+process and in Prometheus, for ever. So `type` is one of those that have a handler, `queue` has 100 values at most, and
+the rest are `other`. The worst one would have been the counter of unknown types, which hears of every typing mistake.
+It has only the queue, and the log has the type.
+
+*No token.* Prometheus should need none, and there is nothing from a single job in it. It's on the same port as the
+health check, which Compose publishes on this machine only.
+
 **Deleting a schedule** deletes the record of its runs with it (a foreign key refuses it otherwise). The jobs it created
 stay. A schedule that fires every second has 86,400 runs a day, and after some months they can't be deleted within the 5
 s that a statement has. So they go in pieces of 100,000, the oldest first, each in a transaction of its own, and the
@@ -1052,6 +1114,14 @@ and long everywhere else, so a slow machine can't expire one by accident.
      `v_open_attempts` both report that. In the chaos run it takes luck, as for M2: of eight runs of `ChaosTest` against
      each (in the build sandbox), two noticed M2 and none noticed M1. A catch that takes luck doesn't count, so the run
      used here has none: the plan is always the same, and a stalled worker wakes up only once its job is over.
+
+9. **Metrics** (W7.3). `QueueEventsTest` lets jobs end in every way there is and compares what the core has told with
+   the database, for a worker, a reaper, a zombie, a scheduler and the purge. It also looks into the database at the
+   moment of each call, and what is told has to be committed. `ScrapeTest` starts an API process and a worker and reads
+   what Prometheus would: the sums have to be the database's, every metric that a document names has to be there, and
+   nothing from a job may be. The chaos run counts too (`ChaosTest`). Its workers die, but here the counters survive
+   them. So the successes and failures of 3,000 jobs have to be counted exactly. Expired leases and claims may be a
+   little behind, because a reaper or a claim can be cut off after its commit.
 
 ## 9. Open questions
 

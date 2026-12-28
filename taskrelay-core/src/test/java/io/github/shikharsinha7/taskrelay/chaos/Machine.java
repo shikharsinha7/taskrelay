@@ -18,8 +18,8 @@ import javax.sql.DataSource;
  */
 final class Machine {
 
-    /** One each for the slot, the poller, the heartbeater and the reaper. */
-    private static final int CONNECTIONS = 4;
+    /** One each for the slot, the poller, the heartbeater, the reaper and the presence. */
+    private static final int CONNECTIONS = 5;
 
     private final Cable cable;
     private final HikariDataSource pool;

@@ -65,7 +65,8 @@ WITH RECURSIVE settings AS (
   INSERT INTO job_attempts (job_id, attempt_no, worker_id, lease_token)
   SELECT id, attempts, :worker_id, lease_token FROM claimed
 )
-SELECT id, type, payload, attempts, max_attempts, lease_token, (SELECT lease_seconds FROM settings) AS lease_seconds
+SELECT id, type, payload, attempts, max_attempts, lease_token, (SELECT lease_seconds FROM settings) AS lease_seconds,
+       EXTRACT(EPOCH FROM now() - run_at) AS waited_seconds
 FROM claimed ORDER BY priority DESC, run_at, id;
 
 -- name: claim_keyed
@@ -100,12 +101,13 @@ WITH RECURSIVE settings AS (
          lease_until = now() + make_interval(secs => (SELECT lease_seconds FROM settings)), worker_id = :worker_id,
          started_at = COALESCE(j.started_at, now()), updated_at = now()
    WHERE j.id = (SELECT id FROM picked)
-  RETURNING j.id, j.type, j.payload, j.attempts, j.max_attempts, j.lease_token
+  RETURNING j.id, j.type, j.payload, j.attempts, j.max_attempts, j.lease_token, j.run_at
 ), logged AS (
   INSERT INTO job_attempts (job_id, attempt_no, worker_id, lease_token)
   SELECT id, attempts, :worker_id, lease_token FROM claimed
 )
-SELECT id, type, payload, attempts, max_attempts, lease_token, (SELECT lease_seconds FROM settings) AS lease_seconds
+SELECT id, type, payload, attempts, max_attempts, lease_token, (SELECT lease_seconds FROM settings) AS lease_seconds,
+       EXTRACT(EPOCH FROM now() - run_at) AS waited_seconds
 FROM claimed;
 
 -- name: heartbeat
@@ -175,9 +177,9 @@ WITH expired AS (
      last_error  = COALESCE((SELECT c.error FROM closed c WHERE c.job_id = j.id), 'lease expired (worker ' || j.worker_id || ' presumed dead)'),
      lease_token = NULL, lease_until = NULL, worker_id = NULL, updated_at = now()
   FROM expired e WHERE j.id = e.id
-  RETURNING j.id, j.status
+  RETURNING j.id, j.queue, j.type, j.status
 )
-SELECT id, status FROM reaped;
+SELECT id, queue, type, status FROM reaped;
 
 -- name: mark_fenced
 -- A worker that found its lease gone says so in the history: "lease_expired" means the worker died, "fenced" that it
@@ -340,25 +342,72 @@ DELETE FROM schedule_runs r USING old o WHERE r.schedule_id = o.schedule_id AND 
 -- "workers" is for dashboards only. A worker that comes back after all writes a new row.
 DELETE FROM workers WHERE last_heartbeat_at < now() - make_interval(secs => :keep_seconds);
 
--- name: metrics_depth
--- One count per status, each from its own partial index. The obvious "WHERE status IN (...) GROUP BY" reads every
--- finished job in the table.
-SELECT queue, status, sum(n)::bigint AS n FROM (
-  SELECT queue, 'queued' AS status, count(*) AS n FROM jobs
-  WHERE status = 'queued' AND serialization_key IS NULL GROUP BY queue
-  UNION ALL
-  SELECT queue, 'queued', count(*) FROM jobs WHERE status = 'queued' AND serialization_key IS NOT NULL GROUP BY queue
-  UNION ALL
-  SELECT queue, 'running', count(*) FROM jobs WHERE status = 'running' GROUP BY queue
-  UNION ALL
-  SELECT queue, 'dead', count(*) FROM jobs WHERE status = 'dead' GROUP BY queue
-) counts
-GROUP BY queue, status;
+-- name: without_jit
+-- For the rest of the transaction. PostgreSQL compiles a plan that looks expensive to machine code first. "metrics_queues" looks like that: "queues" is so small
+-- that autovacuum never analyzes it, so PostgreSQL guesses that it has a thousand rows, and the plan counts jobs for each. Compiling it took 0.9 s,
+-- every time, and running it 0.04 s.
+SET LOCAL jit = off;
 
--- name: metrics_oldest_ready
--- How long the longest-waiting ready job has been ready. Zero rows for a queue with nothing ready.
-SELECT queue, EXTRACT(EPOCH FROM now() - min(run_at)) AS oldest_ready_age_seconds
-FROM jobs WHERE status = 'queued' AND run_at <= now() GROUP BY queue;
+-- name: metrics_queues
+-- One row for every queue, also if there is nothing in it, so that its numbers go back to zero. No job that is over is read: each count is the size of
+-- a partial index, and dead jobs have one too.
+-- oldest_ready: the job that has been ready for the longest time. min(run_at) would read the whole table (80 ms for a million finished jobs), because no
+-- index begins with run_at. The claim's indexes have it, once for each priority. So this looks at the first job of every priority that waiting
+-- jobs have, for both kinds of jobs, as "claim_batch" does.
+-- Ready is what could be claimed if a slot were free. Jobs of a paused queue aren't: somebody has decided that they wait. A job whose
+-- serialization key is busy counts, because nobody has decided that.
+WITH RECURSIVE levels AS (
+  SELECT q.name AS queue, kinds.keyed, 32768 AS priority FROM queues q CROSS JOIN (VALUES (FALSE), (TRUE)) AS kinds (keyed) WHERE NOT q.paused
+  UNION ALL
+  SELECT l.queue, l.keyed, CASE WHEN l.keyed
+    THEN (SELECT j.priority FROM jobs j
+          WHERE j.queue = l.queue AND j.status = 'queued' AND j.serialization_key IS NOT NULL AND j.priority < l.priority
+          ORDER BY j.priority DESC LIMIT 1)
+    ELSE (SELECT j.priority FROM jobs j
+          WHERE j.queue = l.queue AND j.status = 'queued' AND j.serialization_key IS NULL AND j.priority < l.priority
+          ORDER BY j.priority DESC LIMIT 1) END
+  FROM levels l WHERE l.priority IS NOT NULL
+), firsts AS (
+  SELECT l.queue, CASE WHEN l.keyed
+    THEN (SELECT j.run_at FROM jobs j
+          WHERE j.queue = l.queue AND j.status = 'queued' AND j.serialization_key IS NOT NULL AND j.priority = l.priority
+          ORDER BY j.run_at LIMIT 1)
+    ELSE (SELECT j.run_at FROM jobs j
+          WHERE j.queue = l.queue AND j.status = 'queued' AND j.serialization_key IS NULL AND j.priority = l.priority
+          ORDER BY j.run_at LIMIT 1) END AS run_at
+  FROM levels l WHERE l.priority < 32768
+), working AS (
+  SELECT j.queue, count(*) AS n, count(*) FILTER (WHERE j.lease_until < now()) AS expired, min(a.started_at) AS oldest
+  FROM jobs j LEFT JOIN job_attempts a ON a.job_id = j.id AND a.attempt_no = j.attempts
+  WHERE j.status = 'running' GROUP BY j.queue
+)
+SELECT q.name AS queue, q.paused,
+       (SELECT count(*) FROM jobs j WHERE j.queue = q.name AND j.status = 'queued' AND j.serialization_key IS NULL)
+     + (SELECT count(*) FROM jobs j WHERE j.queue = q.name AND j.status = 'queued' AND j.serialization_key IS NOT NULL) AS queued,
+       COALESCE(w.n, 0) AS running, COALESCE(w.expired, 0) AS expired,
+       (SELECT count(*) FROM jobs j WHERE j.queue = q.name AND j.status = 'dead') AS dead,
+       GREATEST(EXTRACT(EPOCH FROM now() - (SELECT min(f.run_at) FROM firsts f WHERE f.queue = q.name)), 0) AS oldest_ready_seconds,
+       GREATEST(EXTRACT(EPOCH FROM now() - w.oldest), 0) AS oldest_running_seconds
+FROM queues q LEFT JOIN working w ON w.queue = q.name
+ORDER BY q.name;
+
+-- name: metrics_schedules_behind
+-- The same question as v_overdue_schedules in scripts/verify.sql.
+SELECT count(*) AS behind FROM schedules WHERE enabled AND next_run_at < now() - make_interval(secs => :grace_seconds);
+
+-- name: metrics_oldest_transaction
+-- Of any client in this database. The transactions of other users can't be seen without the right to (pg_read_all_stats), and don't count then.
+-- Our own counts, with an age of 0, because now() is its beginning.
+SELECT COALESCE(max(EXTRACT(EPOCH FROM now() - xact_start)), 0) AS seconds
+FROM pg_stat_activity
+WHERE datname = current_database() AND backend_type = 'client backend';
+
+-- name: metrics_tables
+-- The tables that grow and shrink. n_dead_tup is an estimate.
+SELECT c.relname AS name, pg_total_relation_size(c.oid) AS bytes, COALESCE(s.n_dead_tup, 0) AS dead_rows
+FROM pg_class c LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
+WHERE c.oid IN ('jobs'::regclass, 'job_attempts'::regclass, 'schedule_runs'::regclass)
+ORDER BY c.relname;
 
 -- name: metrics_workers_alive
 SELECT count(*) AS alive FROM workers
@@ -366,7 +415,7 @@ WHERE stopped_at IS NULL AND last_heartbeat_at > now() - make_interval(secs => :
 
 -- name: worker_beat
 -- For dashboards only: leases, not this table, decide who owns a job.
-INSERT INTO workers (id, queues) VALUES (:worker_id, string_to_array(:queues, ','))
+INSERT INTO workers (id, queues) VALUES (:worker_id, :queues)
 ON CONFLICT (id) DO UPDATE SET queues = EXCLUDED.queues, last_heartbeat_at = now(), stopped_at = NULL;
 
 -- name: worker_stop

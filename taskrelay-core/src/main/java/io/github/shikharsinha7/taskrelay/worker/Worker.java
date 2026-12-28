@@ -4,6 +4,8 @@ import io.github.shikharsinha7.taskrelay.JobHandler;
 import io.github.shikharsinha7.taskrelay.TransactionalJobHandler;
 import io.github.shikharsinha7.taskrelay.background.Loop;
 import io.github.shikharsinha7.taskrelay.background.Reaper;
+import io.github.shikharsinha7.taskrelay.metrics.Guarded;
+import io.github.shikharsinha7.taskrelay.metrics.QueueEvents;
 import io.github.shikharsinha7.taskrelay.sql.QueueDatabase;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
@@ -28,14 +30,17 @@ import org.slf4j.LoggerFactory;
  *
  * <p>and calls {@link #close()} before it ends, from a shutdown hook for example.
  *
- * <p>The data source should be a pool with at least {@code slots + 3} connections: one for each slot, the poller, the
- * heartbeater and the reaper. It needs one more for each of those that a program starts beside its worker, a
+ * <p>The data source should be a pool with at least {@code slots + 4} connections: one for each slot, the poller, the
+ * heartbeater, the reaper, and the thread that writes into the table {@code workers} that this one is alive. It needs one more for each of those that a program starts beside its worker, a
  * {@link io.github.shikharsinha7.taskrelay.schedule.Scheduler} for cron schedules, and a
  * {@link io.github.shikharsinha7.taskrelay.background.Purge} that deletes old jobs. With fewer, handlers can hold all of them while a heartbeat waits, and healthy jobs lose their leases.
  */
 public final class Worker implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(Worker.class);
+
+    /** It takes a millisecond, unless the database is gone. */
+    private static final Duration TIME_TO_SAY_GOODBYE = Duration.ofSeconds(1);
 
     private final String id;
     private final Duration shutdownGrace;
@@ -45,18 +50,21 @@ public final class Worker implements AutoCloseable {
     private final JobRunner runner;
     private final Reaper reaper;
     private final Loop poller;
+    private final Presence presence;
 
     private Worker(Builder builder) {
+        QueueEvents events = Guarded.of(builder.events);
         this.id = builder.id;
         this.shutdownGrace = builder.shutdownGrace;
         this.timeToStop = builder.timeToStop;
         this.slots = new SlotPool(builder.slots);
-        this.heartbeater = new Heartbeater(builder.database, System::nanoTime);
-        this.runner = new JobRunner(builder.database, heartbeater, builder.plain, builder.transactional, builder.maxRuntimes);
-        Poller polling = new Poller(new Claimer(builder.database, id, builder.queues), slots, runner::run);
+        this.heartbeater = new Heartbeater(builder.database, System::nanoTime, events);
+        this.runner = new JobRunner(builder.database, heartbeater, builder.plain, builder.transactional, builder.maxRuntimes, events);
+        Poller polling = new Poller(new Claimer(builder.database, id, builder.queues, events), slots, runner::run);
         heartbeater.start();
-        this.reaper = Reaper.start(builder.database, builder.reaperInterval);
+        this.reaper = Reaper.start(builder.database, builder.reaperInterval, events);
         this.poller = Loop.start("poller", polling::poll);
+        this.presence = new Presence(builder.database, id, builder.queues);
         log.info("worker {} started: queues {}, {} slots", id, builder.queues, builder.slots);
     }
 
@@ -72,6 +80,11 @@ public final class Worker implements AutoCloseable {
     /** How many jobs can run at the same time. */
     public int slots() {
         return slots.size();
+    }
+
+    /** How many jobs are running, stuck ones included. */
+    public int busySlots() {
+        return slots.busy();
     }
 
     /**
@@ -95,6 +108,7 @@ public final class Worker implements AutoCloseable {
     public void close() {
         long start = System.nanoTime();
         log.info("worker {} is closing; its running jobs have {} s", id, shutdownGrace.toSeconds());
+        Thread goodbye = Thread.startVirtualThread(presence::close); // nobody waits for it: only dashboards want to know
         poller.close();
         reaper.close();
         if (!slots.awaitIdle(shutdownGrace.minusNanos(System.nanoTime() - start))) {
@@ -105,6 +119,11 @@ public final class Worker implements AutoCloseable {
         }
         slots.close();
         heartbeater.close(); // last: the jobs that were still running needed it
+        try {
+            goodbye.join(TIME_TO_SAY_GOODBYE);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
         log.info("worker {} stopped", id);
     }
 
@@ -120,6 +139,7 @@ public final class Worker implements AutoCloseable {
         private List<String> queues = List.of("default");
         private int slots = 5;
         private Duration reaperInterval = Reaper.DEFAULT_INTERVAL;
+        private QueueEvents events = QueueEvents.NONE;
         private Duration shutdownGrace = Duration.ofSeconds(20);
         private Duration timeToStop = RunningJob.STUCK_AFTER;
 
@@ -147,6 +167,12 @@ public final class Worker implements AutoCloseable {
         /** How often it looks for jobs, of any queue, whose worker went silent. */
         public Builder reapEvery(Duration interval) {
             this.reaperInterval = interval;
+            return this;
+        }
+
+        /** Who hears of everything that a program could want to count. */
+        public Builder events(QueueEvents events) {
+            this.events = events;
             return this;
         }
 
