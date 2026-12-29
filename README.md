@@ -204,9 +204,9 @@ dying. For that there's a benchmark:
 ```
 
 It measures how the rate grows with the workers and what stops it, what `SKIP LOCKED` is worth, what a backlog, a hot
-serialization key and heartbeats cost, how long a job takes from the enqueue to its end, and how long until a killed
-worker's jobs are done. [docs/design.md](docs/design.md), section 8, says
-how, and why the numbers can be trusted.
+serialization key and heartbeats cost, how long a job takes from the enqueue to its end, how long until a killed
+worker's jobs are done, and what one forgotten open transaction does to all of it.
+[docs/design.md](docs/design.md), section 8, says how, and why the numbers can be trusted.
 
 ## Run the tests
 

@@ -29,8 +29,8 @@ import java.util.stream.Stream;
  */
 class Report {
 
-    /** One run: its numbers by name. */
-    private record Run(String name, int round, Map<String, Double> numbers) {
+    /** One run: its numbers by name, and those that were taken over time, by name and second. */
+    private record Run(String name, int round, Map<String, Double> numbers, Map<String, TreeMap<Integer, Double>> series) {
 
         double get(String number) {
             return numbers.getOrDefault(number, Double.NaN);
@@ -74,11 +74,17 @@ class Report {
     private static Run read(Path file) {
         String[] name = file.getFileName().toString().split("\\."); // work0-4x5.2.csv
         Map<String, Double> numbers = new TreeMap<>();
+        Map<String, TreeMap<Integer, Double>> series = new TreeMap<>();
         for (String line : lines(file)) {
             String[] parts = line.split("\\|");
             numbers.put(parts[0], Double.valueOf(parts[1]));
         }
-        return new Run(name[0], Integer.parseInt(name[1]), numbers);
+        Path steps = file.resolveSibling(name[0] + "." + name[1] + ".series");
+        for (String line : Files.exists(steps) ? lines(steps) : List.<String>of()) {
+            String[] parts = line.split("\\|");
+            series.computeIfAbsent(parts[1], _ -> new TreeMap<>()).put(Integer.valueOf(parts[0]), Double.valueOf(parts[2]));
+        }
+        return new Run(name[0], Integer.parseInt(name[1]), numbers, series);
     }
 
     private static List<String> lines(Path file) {
@@ -90,9 +96,11 @@ class Report {
     }
 
     private static void writeCsv(Path file, List<Run> all) throws IOException {
-        List<String> lines = new ArrayList<>(List.of("run,round,number,value"));
+        List<String> lines = new ArrayList<>(List.of("run,round,second,number,value"));
         for (Run run : all) {
-            run.numbers().forEach((number, value) -> lines.add("%s,%d,%s,%s".formatted(run.name(), run.round(), number, plain(value))));
+            run.numbers().forEach((number, value) -> lines.add("%s,%d,,%s,%s".formatted(run.name(), run.round(), number, plain(value))));
+            run.series().forEach((number, steps) -> steps.forEach((second, value) ->
+                    lines.add("%s,%d,%d,%s,%s".formatted(run.name(), run.round(), second, number, plain(value)))));
         }
         Files.write(file, lines);
     }
@@ -116,6 +124,8 @@ class Report {
         keys();
         heartbeats();
         recovery();
+        firstMinutes();
+        bloat();
         whereTheTimeGoes();
         out.printf("%nIn all: %d runs, %,.0f jobs, %.0f lost, %.0f effects twice, %.0f violations.%n", all().size(), sum(all(), "jobs_checked"),
                 sum(all(), "lost"), sum(all(), "duplicate_effects"), sum(all(), "violations"));
@@ -215,6 +225,64 @@ class Report {
             String name = "recovery";
             row(name, lease.substring(5) + " s", cell(name, lease + "_jobs_hit", 0), cell(name, lease + "_wait_lease_s", 1), cell(name, lease + "_wait_reaper_s", 1),
                     cell(name, lease + "_wait_backoff_s", 1), cell(name, lease + "_wait_claim_s", 1), cell(name, lease + "_all_done_s", 1));
+        }
+    }
+
+    private void firstMinutes() {
+        if (nothingOf("first-minutes")) {
+            return;
+        }
+        title("The first minutes", "A table that was analyzed when it had 60 jobs, then many at once, and nobody runs `ANALYZE` by hand. 4 x 5 at 0 ms. The seconds count from"
+                + " the moment they are there.");
+        overTime(List.of("first-minutes"), Map.of("first-minutes", ""), "jobs_per_s", "Jobs/s", 0);
+        overTime(List.of("first-minutes"), Map.of("first-minutes", ""), "vacuums", "Autovacuum has come since the beginning, times", 0);
+    }
+
+    private void bloat() {
+        if (nothingOf("bloat-nobody", "bloat-held", "bloat-limit")) {
+            return;
+        }
+        title("A transaction that stays open", "4 x 5 at 0 ms. It's opened at 0 s, reads one row and does nothing else. \"Limit\": PostgreSQL ends it after 60 s, as"
+                + " docker-compose.yml says. \"Held\": the session has switched that off for itself. \"Nobody\": there is none.");
+        List<String> names = List.of("bloat-nobody", "bloat-held", "bloat-limit");
+        table("Transaction", "Jobs in all", "Jobs/s", "Claim p99 ms", "PostgreSQL CPUs");
+        for (String name : names) {
+            row(name, heading(name), cell(name, "jobs", 0), cell(name, "jobs_per_s", 0), cell(name, "claimBatch:p99_ms", 2), cell(name, "cpu_postgres", 2));
+        }
+        Map<String, String> headings = names.stream().collect(Collectors.toMap(name -> name, Report::heading));
+        overTime(names, headings, "jobs_per_s", "Jobs/s", 0);
+        overTime(names, headings, "claim_p50_ms", "Claim p50, ms", 1);
+        overTime(names, headings, "claim_p99_ms", "Claim p99, ms", 1);
+        overTime(names, headings, "dead_rows", "Dead rows in `jobs`, as PostgreSQL estimates them", 0);
+        overTime(names, headings, "vacuums", "Autovacuum has come since the beginning, times", 0);
+        overTime(names, headings, "table_mb", "The table, MB", 0);
+    }
+
+    private static String heading(String name) {
+        return switch (name) {
+            case "bloat-nobody" -> "nobody";
+            case "bloat-held" -> "held";
+            default -> "limit";
+        };
+    }
+
+    /** A line for each run's median at each step. */
+    private void overTime(List<String> names, Map<String, String> headings, String number, String title, int digits) {
+        List<String> there = names.stream().filter(runs::containsKey).toList();
+        Set<Integer> seconds = new TreeSet<>();
+        there.forEach(name -> runs.get(name).forEach(run -> seconds.addAll(run.series().getOrDefault(number, new TreeMap<>()).keySet())));
+        if (seconds.isEmpty()) {
+            return;
+        }
+        out.println("\n" + title + ", from this second on:\n");
+        header(Stream.concat(Stream.of(""), seconds.stream().map(second -> second + " s")).toList());
+        for (String name : there) {
+            List<String> cells = new ArrayList<>(List.of(headings.get(name)));
+            for (int second : seconds) {
+                cells.add(cell(runs.get(name).stream().mapToDouble(run -> run.series().getOrDefault(number, new TreeMap<>()).getOrDefault(second, Double.NaN))
+                        .toArray(), digits));
+            }
+            out.println(joined(cells));
         }
     }
 

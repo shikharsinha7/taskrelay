@@ -3,7 +3,7 @@
 #
 #   ./scripts/bench.sh                 three rounds in less than 90 minutes. What doesn't fit is left for the next time
 #   ./scripts/bench.sh --quick         one round with short runs, to see whether it works here. Its numbers are worth nothing
-#   ./scripts/bench.sh --only depth    only the runs whose name has this in it
+#   ./scripts/bench.sh --only bloat    only the runs whose name has this in it
 #
 # Stop it whenever you want (Ctrl+C). The runs that are done stay, and the same command goes on where it stopped.
 #
@@ -21,7 +21,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 ROUNDS=3 MINUTES=88 ONLY='' FRESH=no BUILD=yes SABOTAGE=''
-WARM=12 WINDOW=20 # seconds
+WARM=12 WINDOW=20 BLOAT=100 # seconds
 readonly PROJECT=taskrelay-bench ROOT=${TASKRELAY_BENCH_DIR:-$HOME/taskrelay-bench}
 
 cannot_run() { echo "bench.sh: $*" >&2; exit 2; }
@@ -29,7 +29,7 @@ cannot_run() { echo "bench.sh: $*" >&2; exit 2; }
 while [[ $# -gt 0 ]]; do
   option=$1; shift
   case $option in
-    --quick) ROUNDS=1 WARM=6 WINDOW=6; continue ;;
+    --quick) ROUNDS=1 WARM=6 WINDOW=6 BLOAT=30; continue ;;
     --fresh) FRESH=yes; continue ;;     # throw away what an earlier run with this commit has found
     --skip-build) BUILD=no; continue ;; # the three images are there already
     -h | --help) sed -n '2,/^set -/{/^set -/d;s/^# \{0,1\}//;p}' "$0"; exit 0 ;;
@@ -80,6 +80,10 @@ key-one $t keys 1
 key-thousand $t keys 1000
 heartbeats $((2 * (WINDOW + 15) + 25)) heartbeats
 recovery 115 recovery
+first-minutes $((WARM + 100)) first_minutes
+bloat-nobody $((t - WINDOW + BLOAT + 10)) bloat nobody
+bloat-held $((t - WINDOW + BLOAT + 10)) bloat held
+bloat-limit $((t - WINDOW + BLOAT + 10)) bloat limit
 RUNS
 }
 
@@ -202,6 +206,52 @@ recovery() {
   finish
 }
 
+# A table with 60 jobs, analyzed when it had no more, and workers that have been polling it for a while. Then many jobs come at once. PostgreSQL still
+# has the plans that were best for 60. How long until it goes as fast as later? Nobody runs ANALYZE by hand here.
+first_minutes() {
+  local analyzed=0 burst=$((FASTEST * 45))
+  load $((FASTEST * WARM)) # only to get the workers' JVMs warm
+  start_workers skip-locked 4 5
+  go; sleep "$WARM"
+  sql "UPDATE queues SET paused = TRUE"
+  until (($(sql "SELECT count(*) FROM jobs WHERE status = 'running'") == 0)); do sleep 0.5; done
+  empty_tables
+  sql "INSERT INTO jobs (queue, type) SELECT 'default', 'effect' FROM generate_series(1, 60)"
+  sql "CREATE TABLE bench_feed AS SELECT clock_timestamp() AS upto; UPDATE queues SET paused = FALSE"
+  until ((analyzed == 1)); do
+    sleep 1
+    analyzed=$(sql "SELECT count(*) FROM pg_stat_user_tables, bench_feed WHERE last_autoanalyze > upto AND relname = 'jobs'")
+  done
+  sleep 3
+  sql "INSERT INTO jobs (queue, type) SELECT 'default', 'effect' FROM generate_series(1, $burst)"
+  STEP=5 measure 40
+  finish
+  ((left > 0)) || ran_out
+}
+
+# As "work0-4x5", but for longer, and in two of three variants somebody opens a transaction, reads one row, and never ends it.
+#   nobody  nobody does
+#   held    it stays open for as long as the run. Its session has switched off idle_in_transaction_session_timeout for itself
+#   limit   it would, but docker-compose.yml sets that limit to 60 s, and PostgreSQL ends the session
+bloat() { # <variant>
+  local held=''
+  load $((FASTEST * (WARM + BLOAT + 15)))
+  start_workers skip-locked 4 5
+  go; sleep "$WARM"
+  if [[ $1 != nobody ]]; then
+    { [[ $1 == limit ]] || echo "SET idle_in_transaction_session_timeout = 0;"
+      echo "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM queues;"
+      sleep $((BLOAT + 5)); } | docker exec -i -e PGAPPNAME=bench-held "$POSTGRES" psql -U relay_owner -d taskrelay -XqAt >/dev/null 2>&1 &
+    held=$!
+    until (($(sql "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'bench-held' AND state = 'idle in transaction'") == 1)); do sleep 0.2; done
+  fi
+  STEP=10 measure "$BLOAT"
+  put held_in_the_end "$(sql "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'bench-held'")"
+  [[ -z $held ]] || wait $held || true
+  finish
+  ((left > 0)) || ran_out
+}
+
 # ================================================================ what they are made of
 
 smaller() { echo $(($1 < $2 ? $1 : $2)); }
@@ -217,7 +267,7 @@ empty_tables() {
 }
 
 # VACUUM ANALYZE, because PostgreSQL knows nothing yet about a table that was filled a second ago. Without it, the first minute is another
-# experiment. The checkpoint is there so that none of it is written to disk during the run.
+# experiment, and there is one for it: first_minutes. The checkpoint is there so that none of it is written to disk during the run.
 load() { # <jobs> [serialization key, as SQL]
   sql "INSERT INTO jobs (queue, type, payload, serialization_key) SELECT 'default', 'effect', jsonb_build_object('work_ms', ${WORK_MS:-0}), ${2:-NULL}
        FROM generate_series(1, $1) AS n"
@@ -272,7 +322,7 @@ all_arrived() {
 }
 
 # For so many seconds: how many jobs end, how long claims take, how much CPU time each container uses, and what PostgreSQL's sessions wait for.
-# With PREFIX, that's in front of each name.
+# With STEP, all that matters over time as well, step by step. With PREFIX, that's in front of each name.
 measure() { # <seconds>
   local before="$SCRATCH/before" after="$SCRATCH/after" stop
   sql "SELECT pg_stat_statements_reset(), pg_stat_reset_shared('wal')" >/dev/null
@@ -280,12 +330,17 @@ measure() { # <seconds>
   stop=$(($1 * 4))
   again_and_again "SELECT coalesce(wait_event_type || ':' || wait_event, 'running'), count(*) FROM pg_stat_activity
       WHERE state = 'active' AND backend_type = 'client backend' AND pid <> pg_backend_pid() GROUP BY 1" "i=0.25 c=$stop" >"$SCRATCH/waits" &
-  local looks=$!
+  local looks=$! table=''
+  if [[ -n ${STEP:-} ]]; then
+    again_and_again "SELECT 'at', extract(epoch FROM now()), n_dead_tup, pg_table_size('jobs'),
+        autovacuum_count FROM pg_stat_user_tables WHERE relname = 'jobs'" "i=$STEP c=$(($1 / STEP))" >"$SCRATCH/table" &
+    table=$!
+  fi
   use_of_cpu "$before"; from=$(sql "SELECT extract(epoch FROM clock_timestamp())")
   sleep "$1"
   use_of_cpu "$after"; to=$(sql "SELECT extract(epoch FROM clock_timestamp())")
   seconds=$(calc "$to - $from")
-  wait $looks || true
+  wait $looks $table || true
   # A laptop that went to sleep, or a machine so busy that nothing can be measured on it
   awk "BEGIN { exit !($seconds > $1 + 6) }" && void "the clock says that $1 s took $seconds s"
 
@@ -302,7 +357,13 @@ measure() { # <seconds>
        FROM (SELECT substring(query FROM '/\* (\w+) \*/') AS name, sum(calls) AS calls, sum(total_exec_time) AS ms, sum(shared_blks_hit + shared_blks_read)::bigint AS pages
              FROM pg_stat_statements GROUP BY 1) AS s WHERE name IS NOT NULL AND ms >= 1" | tr ' ' '\n' | sed "s/^/${PREFIX:-}/" >>"$RESULT"
   sql "SELECT 'wal_bytes|' || wal_bytes, 'wal_syncs|' || wal_sync, 'wal_sync_ms|' || round(wal_sync_time::numeric) FROM pg_stat_wal" | tr ' ' '\n' | sed "s/^/${PREFIX:-}/" >>"$RESULT"
-  WINDOWS+=("${PREFIX:-}|$from|$to")
+  WINDOWS+=("${PREFIX:-}|$from|$to|${STEP:-}|$(calc "$from + $1" 6)")
+  if [[ -n ${STEP:-} ]]; then
+    sql "SELECT s || '|jobs_per_s|' || round((count(j.id) / $STEP.0), 1) FROM generate_series(0, $1 - 1, $STEP) AS s
+           LEFT JOIN jobs j ON j.finished_at >= to_timestamp($from + s) AND j.finished_at < to_timestamp($from + s + $STEP) GROUP BY s ORDER BY s" >>"$SERIES"
+    awk -F'|' -v f="$from" -v step="$STEP" '$1 == "at" { if (!seen++) vacuums = $5; s = int(($2 - f) / step + 0.5) * step
+      printf "%d|dead_rows|%s\n%d|table_mb|%.1f\n%d|vacuums|%s\n", s, $3, s, $4 / 1048576, s, $5 - vacuums }' "$SCRATCH/table" >>"$SERIES"
+  fi
 }
 
 # "<service> <microseconds of CPU time so far> <microseconds in which it had to wait because of its limit>", one line for each container and one for the machine
@@ -349,10 +410,12 @@ finish() {
   put violations "$violations"
   put jobs_checked "$started"
 
-  local window prefix from to
+  local window prefix from to step end_of_steps
   for window in "${WINDOWS[@]}"; do
-    IFS='|' read -r prefix from to <<<"$window"
+    IFS='|' read -r prefix from to step end_of_steps <<<"$window"
     docker run --rm -v "$recordings:/recordings:ro" taskrelay-bench:tools Claims /recordings "$from" "$to" | sed "s/^\(\w*\)|/$prefix\1:/" >>"$RESULT"
+    [[ -z $step ]] || docker run --rm -v "$recordings:/recordings:ro" taskrelay-bench:tools Claims /recordings "$from" "$end_of_steps" "$step" |
+      sed -n 's/^claimBatch|\([0-9]*\)|\(p[0-9]*_ms\)|/\1|claim_\2|/p' >>"$SERIES"
   done
 }
 
@@ -361,7 +424,7 @@ finish() {
 docker info >/dev/null 2>&1 || cannot_run "Docker isn't running"
 VERSION=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 [[ -z $(git status --porcelain 2>/dev/null) ]] || VERSION+=-changed
-SETTINGS="WARM=$WARM WINDOW=$WINDOW"
+SETTINGS="WARM=$WARM WINDOW=$WINDOW BLOAT=$BLOAT"
 ((WINDOW >= 20)) || VERSION+=-quick
 DIR=$ROOT/$VERSION
 [[ $FRESH == no ]] || rm -rf "$DIR"
@@ -434,13 +497,13 @@ else
   echo "$SETTINGS" >"$DIR/settings"
 fi
 
-# One run, from an empty queue to its answers in $RESULT. In a process of its own, so that an error ends this run and not all of them. In
+# One run, from an empty queue to its answers in $RESULT and $SERIES. In a process of its own, so that an error ends this run and not all of them. In
 # the background, so that Ctrl+C doesn't have to wait for its end. The reason why it doesn't count is in $SCRATCH/void, if there is one.
-RESULT=$SCRATCH/result
+RESULT=$SCRATCH/result SERIES=$SCRATCH/series
 one_run() { # <function and its arguments>
   local pid
   rm -f "$SCRATCH"/{void,errors,violations}
-  : >"$RESULT"
+  : >"$RESULT"; : >"$SERIES"
   (
     set -E
     trap 'echo "bench.sh: line $LINENO: $BASH_COMMAND" >>"$SCRATCH/errors"' ERR
@@ -513,6 +576,7 @@ for ((i = 0; i < ${#todo[@]}; i++)); do
   fi
   echo "took_s|$((SECONDS - began))" >>"$RESULT"
   # Moved in one step, so a run that was stopped halfway leaves nothing that looks like a result
+  sort -o "$file.series.tmp" "$SERIES" -t'|' -k1,1n -k2,2; mv "$file.series.tmp" "$file.series"
   [[ ! -s $SCRATCH/violations ]] || cp "$SCRATCH/violations" "$file.violations"
   cp "$RESULT" "$file.tmp"; mv "$file.tmp" "$file.csv"; rm -f "$file.void"
   say "    $(tools Report line "/results/runs/$name.$round.csv")"

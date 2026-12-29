@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W8.1 (the benchmark)   Last updated: 2026-12-29
+Project: TaskRelay   Step: W8.2 (the bloat experiment)   Last updated: 2026-12-29
 
 ## Checkpoint gates
 
@@ -59,6 +59,7 @@ Project: TaskRelay   Step: W8.1 (the benchmark)   Last updated: 2026-12-29
 | W7.4 | `feat(obs): Prometheus and a Grafana dashboard in Compose` | done |
 | W7.5 | `perf(queue): list the queues without compiling the plan every time` (not in the plan) | done |
 | W8.1 | `perf: one-command benchmark for scaling, claim style and recovery` | done |
+| W8.2 | `perf: bloat experiment with and without a held-open transaction` | done |
 | W8 | the benchmark on my laptop, README, DECISIONS and SCALING, the clip; tag `v1.0` | next |
 
 ## Checks run
@@ -299,10 +300,14 @@ Project: TaskRelay   Step: W8.1 (the benchmark)   Last updated: 2026-12-29
 | 2026-12-29 | Build sandbox | W8.1: the same, some runs later | it ended without a word: while 100 long jobs slept, no session was active, a `grep` found nothing, and that stopped the script. Now each run is a process of its own. An error ends that run, says in which line, and the others go on |
 | 2026-12-29 | Build sandbox | W8.1: a job deleted, an effect doubled, and an attempt opened again just before the checks (`--sabotage`), then SQL that fails | exit code 1 three times, with the right number in the right column, and 2 for the last one |
 | 2026-12-29 | Build sandbox | W8.1: `./mvnw verify` in a clean folder with an empty Maven cache | 825 tests green (621 in the core, 204 in the app) in 6 min 10 s |
+| 2026-12-29 | Build sandbox | W8.2: why the rate rose again while the transaction was still open | sampled every 5 s: at the moment of autovacuum's first pass. It can remove what died before the transaction began, which was the warm-up. The next pass finds nothing |
+| 2026-12-29 | Build sandbox | W8.2: which open transaction holds vacuum back | one in REPEATABLE READ that has read a row does, and one that has written something. One in READ COMMITTED that has only read and is idle doesn't: no `backend_xmin` and no `backend_xid` |
+| 2026-12-29 | Build sandbox | W8.2 to W8.4: the whole benchmark, start to finish, with the code of W8.4 | 64 of 66 runs in 87 minutes, then the time was up; the same command did the last two. 3,687,102 jobs, none lost, no effect twice, no violation. The numbers stay here, because they are the sandbox's: 2,355 jobs/s with four processes and `SKIP LOCKED`, 1,846 without. With a transaction held open it fell from 1,279 to 367 within 100 s, and without one it was at 2,806 in the end |
+| 2026-12-29 | Build sandbox | W8.2: `./mvnw verify` in a clean folder with an empty Maven cache | 826 tests green (622 in the core, 204 in the app) in 6 min 20 s |
 
 ## This step
 
-Done:      `scripts/bench.sh` measures scaling, claim style, backlog depth, latency, a hot key, heartbeats and recovery in one command, and checks every result.
+Done:      The benchmark also shows what one open transaction does to the queue, with and without PostgreSQL's limit, and the first minutes of a table that has suddenly grown.
 Next:      the rest of week 8: the benchmark and `scripts/chaos.sh` on my laptop. Then README, DECISIONS, SCALING and the clip, and `v1.0`.
 Blocked:   Nothing.
 Not run yet: the benchmark on my laptop, and CI with week 8.

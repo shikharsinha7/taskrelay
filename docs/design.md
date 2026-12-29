@@ -755,6 +755,24 @@ or a flag for delayed jobs, which somebody has to clear when their time comes (o
 thing that can be late); and reading the priorities from 10 to -10 without looking which exist (a job outside that range
 would never run, and nobody would know).
 
+**A transaction that stays open** (T-F-16). The most dangerous thing for a queue in PostgreSQL is a session that
+somebody has forgotten, with a transaction open. It's enough if it has written one row in any table, or read one in
+REPEATABLE READ. (In READ COMMITTED, one that has only read and does nothing now is harmless.) Vacuum may not remove any
+row that this transaction could still want to see, so from then on the entries of all claimed jobs stay at the front of
+the claim's index. Each claim begins there and looks at every one of them, twice, before it finds a job. So the rate
+doesn't drop once, it goes on sinking: twice as many jobs done since then, twice as long a claim. In the build sandbox
+it went from 1,350 to 360 jobs/s within 95 s, and a claim from 2 to 26 ms. Seconds after the transaction had ended it
+was back.
+
+Two things about that curve would be puzzling without an explanation:
+
+- *It can rise while the transaction is still open.* What died before the transaction began can be removed. So the first
+  vacuum after it clears away what the time before has left, and the claims get faster once. The second one finds
+  nothing.
+- *The limit works after a minute.* `docker-compose.yml` sets `idle_in_transaction_session_timeout` to 60 s, and then
+  PostgreSQL ends the session. The benchmark shows all three: nobody holds a transaction, somebody does and has switched
+  the limit off for the session, and somebody does and runs into it.
+
 **Keyed claims.** `claim_keyed` takes one job whose key has nothing running. Two workers can still pick two jobs of one
 key at the same moment; the unique index refuses the second with SQLSTATE `23505`, and that worker tries again, three
 times at most before it leaves the keyed jobs to the others until its next poll. That happens all the
@@ -1180,6 +1198,12 @@ and long everywhere else, so a slow machine can't expire one by accident.
       lose.
     - *End to end needs arrivals.* With a backlog, the time from the enqueue to the end only says how long the backlog is.
       So there jobs arrive one by one at random moments, fewer than the workers could do (`pgbench --rate`).
+    - *Bloat takes time, so it's shown over time* (W8.2). With a transaction held open the rate never settles, and an
+      average would only say how long the run was. So these runs last 100 s and are reported in steps of 10 s, with the
+      claims, the dead rows and the vacuums beside the rate. "A million jobs", as the plan had it, would have been another
+      amount of time for each variant.
+    - *The first minutes are a case of their own* (W8.2). A table that was analyzed when it had 60 jobs, workers that have
+      been polling it, and then many jobs at once: PostgreSQL still has the plans that were best for 60.
     - *The tables are analyzed before a run, and the purge is off.* What the look for the metrics costs, which counts the
       waiting jobs every 5 s, stands in the table with a million of them.
     - *It can be stopped.* A run that is done stays, one that is cut off leaves nothing, and the same command goes on. A run

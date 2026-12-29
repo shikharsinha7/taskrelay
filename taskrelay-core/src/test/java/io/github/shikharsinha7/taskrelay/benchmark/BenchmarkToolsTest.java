@@ -58,7 +58,7 @@ class BenchmarkToolsTest {
 
         assertThat(results()).contains("| 20 ms | 4 x 5 | 1,000/s | 1,000 (990-1,210) |").contains("| 2.50 | 0 | 0 | 0 | 3 |").contains("commit: abc")
                 .contains("In all: 3 runs, 30 jobs, 0 lost, 0 effects twice, 0 violations.");
-        assertThat(Files.readString(folder.resolve("results.csv"))).contains("work20-4x5,2,jobs_per_s,990\n");
+        assertThat(Files.readString(folder.resolve("results.csv"))).contains("work20-4x5,2,,jobs_per_s,990\n");
     }
 
     /** One bad run out of three would disappear in a median. */
@@ -88,6 +88,18 @@ class BenchmarkToolsTest {
         Files.writeString(folder.resolve("runs/work0-1x5.1.csv"), "jobs_per_s|5000\n");
 
         assertThat(report()).isEqualTo(1);
+    }
+
+    @Test
+    void whatHappenedOverTimeIsTheMedianOfEachStep() throws Exception {
+        for (int round = 1; round <= 3; round++) {
+            run("bloat-held", round);
+            Files.writeString(folder.resolve("runs/bloat-held." + round + ".series"), "0|jobs_per_s|" + 1000 * round + "\n10|jobs_per_s|" + 100 * round + "\n");
+        }
+
+        assertThat(report()).isZero();
+
+        assertThat(results()).contains("|  | 0 s | 10 s |").contains("| held | 2,000 (1,000-3,000) | 200 (100-300) |");
     }
 
     /** Percentiles of all calls within the time that was measured, and of no others. */
@@ -133,7 +145,7 @@ class BenchmarkToolsTest {
     void theReportKnowsEveryRun() throws IOException {
         List<String> runs = found(Files.readString(SCRIPT), "(?m)^([a-z0-9]+(?:-[a-z0-9]+)*) (?:\\$|\\d)");
 
-        assertThat(runs).hasSizeGreaterThan(15).doesNotHaveDuplicates();
+        assertThat(runs).hasSizeGreaterThan(20).doesNotHaveDuplicates();
         assertThat(Files.readString(Path.of("../scripts/bench/Report.java"))).contains(runs.stream().map(name -> '"' + name + '"').toList());
     }
 
