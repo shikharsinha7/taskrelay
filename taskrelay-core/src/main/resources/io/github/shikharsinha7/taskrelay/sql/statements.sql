@@ -242,7 +242,7 @@ SELECT name FROM queues WHERE name = :queue;
 
 -- name: list_queues
 -- NULL means every queue. One statement, so the settings and the counts are from the same moment. Jobs that are over aren't
--- counted: that would mean reading them all, while each of these counts is the size of a partial index.
+-- counted: that would mean reading them all, while each of these counts is the size of a partial index. It runs "without_jit", for the reason given there.
 SELECT q.name, q.max_attempts, q.lease_seconds, q.paused, q.created_at,
        (SELECT count(*) FROM jobs j WHERE j.queue = q.name AND j.status = 'queued' AND j.serialization_key IS NULL)
      + (SELECT count(*) FROM jobs j WHERE j.queue = q.name AND j.status = 'queued' AND j.serialization_key IS NOT NULL) AS queued,

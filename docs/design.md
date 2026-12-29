@@ -927,7 +927,9 @@ ask less often (`taskrelay.metrics.every`).
 more CPU time. Each look took 0.5 to 1 s, and nearly all of that was spent compiling the plan to machine code.
 PostgreSQL does that for plans that look expensive, and this one did: nobody ever analyzes a table as small as `queues`,
 so it guessed a thousand queues, and counted jobs for each. `without_jit` switches that off for this one transaction,
-and then the difference was gone. The numbers are in STATUS.md.
+and then the difference was gone. The numbers are in STATUS.md. `list_queues`, which is behind `GET /v1/queues` since
+week 5, had the same problem, and nobody had noticed (W7.5). With 100,000 jobs waiting it took 0.11 to 0.15 s, and now
+it's 0.03 s.
 
 *Counting had a price too,* and only young workers paid it. The first version put each counter together again for every
 job, and passed each call through a `java.lang.reflect.Proxy`. Once the JVM has compiled that it costs nothing. Before,

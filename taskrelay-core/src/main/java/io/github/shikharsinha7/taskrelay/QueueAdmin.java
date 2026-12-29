@@ -33,12 +33,19 @@ public final class QueueAdmin {
 
     /** Every queue, by name. */
     public List<JobQueue> list() throws SQLException {
-        return database.run((sql, connection) -> sql.listQueues(connection, null));
+        return look(null);
     }
 
     public Optional<JobQueue> find(String name) throws SQLException {
         Objects.requireNonNull(name, "name"); // to the statement, null means every queue
-        return database.run((sql, connection) -> sql.listQueues(connection, name)).stream().findFirst();
+        return look(name).stream().findFirst();
+    }
+
+    private List<JobQueue> look(String name) throws SQLException {
+        return database.inTransaction((sql, connection) -> {
+            sql.withoutJit(connection);
+            return sql.listQueues(connection, name);
+        });
     }
 
     /**

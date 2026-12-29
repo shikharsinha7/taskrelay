@@ -9,7 +9,9 @@ import io.github.shikharsinha7.taskrelay.support.TestDatabase;
 import io.github.shikharsinha7.taskrelay.support.TestQueue;
 import io.github.shikharsinha7.taskrelay.support.TestQueue.Claim;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -27,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.postgresql.ds.PGSimpleDataSource;
 
 /** Creating queues and changing their settings. What a pause does to workers is in PausedQueueTest. */
 @Timeout(60)
@@ -196,6 +199,29 @@ class QueueAdminTest {
                     .extracting(found -> found.name() + " " + found.queued())
                     .containsExactlyInAnyOrder(empty + " 0", queue.name() + " 1", other.name() + " 2");
         }
+    }
+
+    /** Otherwise PostgreSQL compiles the plan to machine code at every call. See the statement "without_jit". */
+    @Test
+    void theQueuesAreCountedWithoutCompiling() throws SQLException {
+        List<String> jit = new ArrayList<>();
+        QueueAdmin watched = new QueueAdmin(new PGSimpleDataSource() {
+            @Override
+            public Connection getConnection() throws SQLException {
+                Connection real = database.connect();
+                return Hooks.before("list_queues", real, () -> {
+                    try (Statement statement = real.createStatement(); ResultSet row = statement.executeQuery("SHOW jit")) {
+                        row.next();
+                        return jit.add(row.getString(1));
+                    }
+                });
+            }
+        });
+
+        assertThat(watched.list()).extracting(JobQueue::name).contains(queue.name());
+        assertThat(watched.find(queue.name())).isPresent();
+
+        assertThat(jit).containsExactly("off", "off");
     }
 
     /** The queue's number is copied into a job when it's enqueued, so a change is for the jobs that come after it. */
