@@ -713,6 +713,15 @@ once keeps its `run_at`, and with it its place in the queue. The plan set it to 
 jobs it interrupted, which are the long ones, to the end of the line. And a replay counts from the job's own budget (see
 "Replay" above).
 
+**What `SKIP LOCKED` doesn't skip.** A claim of jobs without a key never waits for another claim. But a completion
+sometimes waits for a stranger's claim, for a millisecond or so. PostgreSQL's statements see the database as it was when
+they began. So a claim can still see a job as waiting that somebody else has just taken. It follows the row to its
+newest version and locks that one, and only then looks at the status again, finds `running`, and leaves the job out of
+its batch. The lock stays until the claim commits, and if the job is done by then, its completion has to wait. It's
+harmless: a claim is one statement and never waits for anything itself. The benchmark's look at what sessions wait for
+showed it, in the build sandbox 0.4 of about 8 active sessions on average, and `pg_blocking_pids` said whom they waited
+for.
+
 **One priority after the other.** The claim index is ordered by queue, priority, `run_at` and id. The plan's claim read
 it from the top until it had enough ready jobs, and that has a trap. When a type of job with a high priority fails, all
 its jobs wait for their next attempt, and they do so in front of everybody else's. Each claim walked past all of them.
@@ -1119,7 +1128,7 @@ and long everywhere else, so a slow machine can't expire one by accident.
    | M8 a release uses up the attempt | caught | not seen: nobody is shut down in the middle of a job | – |
    | M9 the claim ignores `run_at` | caught | not seen: too early is not wrong | – |
    | M10 the claim ignores a paused queue | caught | not seen: nothing is paused | – |
-   | M11 the claim waits for locked rows (no `SKIP LOCKED`) | caught by a test that holds one job's row lock and gives the claim 1 s to take the next job | not seen: the results are right, only slower. The benchmark will show by how much | – |
+   | M11 the claim waits for locked rows (no `SKIP LOCKED`) | caught by a test that holds one job's row lock and gives the claim 1 s to take the next job | not seen: the results are right, only slower. `scripts/bench.sh` shows by how much | – |
 
    No layer is enough alone. The statement tests catch all eleven, because they stage the moment that matters. But they
    call the SQL themselves, so they say nothing about the Java that calls it in earnest. The chaos run does, and of
@@ -1146,6 +1155,37 @@ and long everywhere else, so a slow machine can't expire one by accident.
    counters survive them. So the successes and failures of 3,000 jobs have to be counted exactly. Expired leases and
    claims may be a little behind, because a reaper or a claim can be cut off after its commit.
 
+10. **Benchmark** (W8.1). `scripts/bench.sh` runs on a laptop, not on CI, where the numbers would mean nothing. What CI
+    checks is that its report can add up, that the methods it traces exist, and that the second image is mutant M11 and
+    nothing else (`BenchmarkToolsTest`, `BenchmarkImageTest`). A number is easy to get and hard to trust, so this is
+    what it does about that:
+
+    - *A result that is wrong isn't a result.* After every run: are all jobs still there, did each have its effect once,
+      does `verify.sql` find anything? The answers stand in every row, added up and not as a median, and one that isn't zero
+      ends the script with exit code 1. `--sabotage` runs any SQL before these checks, to see them fail.
+    - *Variants take turns.* A round has one run of everything, and three rounds go forwards, backwards and from the middle.
+      The same code swings by 20 % within an hour on the build sandbox, and one variant after the other would turn that into
+      a result. A cell is the median with the lowest and the highest.
+    - *How long a claim takes is exact.* The histogram in `/actuator/prometheus` begins at 1 ms, so it can't say what the
+      99th percentile of 0.6 ms is. The JVM's Flight Recorder writes down each call of `claimBatch`, `claimKeyed` and
+      `heartbeat` (JEP 520, new in Java 25). It needs no code in the product. In the build sandbox it had 34,503 calls where
+      the counter had 34,501, two of them from after the scrape, and the run was no slower with it.
+    - *Where it stops, and why.* Next to each rate stands how many CPUs PostgreSQL, the workers and the whole machine used,
+      and how much of the time PostgreSQL waited for the disk to confirm a write of its log. Four times a second it also
+      asks what PostgreSQL's sessions wait for. Without that, a table of rates explains nothing.
+    - *A process has one thread that claims.* Four processes of five threads are four claimers and not twenty, so for `SKIP
+      LOCKED` against waiting there are sixteen processes as well. The waiting claim is a second image in which one line of
+      `statements.sql` differs, checked with `diff` when it's built. The product has no switch for it.
+    - *"0 ms" isn't nothing.* The handler still inserts a row and commits. That's the smallest job that has an effect to
+      lose.
+    - *End to end needs arrivals.* With a backlog, the time from the enqueue to the end only says how long the backlog is.
+      So there jobs arrive one by one at random moments, fewer than the workers could do (`pgbench --rate`).
+    - *The tables are analyzed before a run, and the purge is off.* What the look for the metrics costs, which counts the
+      waiting jobs every 5 s, stands in the table with a million of them.
+    - *It can be stopped.* A run that is done stays, one that is cut off leaves nothing, and the same command goes on. A run
+      in which the clock jumped, because the laptop slept, or whose jobs ran out doesn't count and is repeated. An error
+      ends its run and not the others.
+
 ## 9. Open questions
 
 - **A plan that was made while the table was small.** PostgreSQL keeps the plan of a claim until the table is analyzed
@@ -1155,6 +1195,8 @@ and long everywhere else, so a slow machine can't expire one by accident.
   finished jobs for a week isn't small, so this is about the first minutes of a new installation. Week 8 looks at it
   together with autovacuum's settings.
 - **How often to heartbeat.** A third of the lease allows two failures in a row. Every heartbeat is a write to an
-  indexed column; week 8 looks at what that costs.
+  indexed column. In the build sandbox one costs 0.2 ms of CPU time in PostgreSQL and 400 bytes of WAL, and
+  `scripts/bench.sh` measures it anywhere. With the default lease of 30 s, a thousand running jobs send a hundred a
+  second. One statement for all jobs of a worker would be cheaper, and isn't needed at that number.
 - **Polling or `LISTEN/NOTIFY`.** Polling is always correct and adds up to a second when idle. A wake-up on top of it is
   Stretch.

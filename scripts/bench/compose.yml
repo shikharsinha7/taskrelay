@@ -1,0 +1,23 @@
+# On top of docker-compose.yml, for scripts/bench.sh only. Nothing is published, so it doesn't get in the way of a stack that is up already.
+# What isn't mentioned here is as in docker-compose.yml: PostgreSQL's settings and its limit of two CPUs, too.
+services:
+  postgres:
+    ports: !reset []
+    mem_limit: 1536m                      # 16 workers have 112 connections. PostgreSQL's part of the memory stays at 256 MB
+    shm_size: 256m
+  api:
+    image: taskrelay-bench:skip-locked
+    build: !reset null
+    ports: !reset []
+    environment:
+      TASKRELAY_RETENTION_ENABLED: "false" # nothing is old enough to be deleted, so the purge would only look. Now it doesn't even do that
+  worker:
+    image: ${BENCH_IMAGE:-taskrelay-bench:skip-locked}
+    environment:
+      TASKRELAY_RETENTION_ENABLED: "false"
+      TASKRELAY_WORKER_SLOTS: ${BENCH_SLOTS:-5}
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${BENCH_POOL:-11}
+      SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: ${BENCH_IDLE:-11}
+      # The JVM writes down when each claim and each heartbeat began and how long it took (JEP 520). That's exact, needs no code in the product, and
+      # costs less than can be measured. See claims() in bench.sh.
+      JAVA_TOOL_OPTIONS: "-Xmx192m ${BENCH_TRACE:-}"

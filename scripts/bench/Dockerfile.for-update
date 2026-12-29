@@ -1,0 +1,22 @@
+# The product with one difference: a claim waits for the rows that another one has locked, instead of stepping over them. It's mutant M11 of
+# MutantsTest, and it exists for the benchmark only. The product has no switch for it.
+FROM eclipse-temurin:25-jdk AS change
+WORKDIR /change
+COPY --from=taskrelay-bench:skip-locked /app/taskrelay.jar .
+# The statements are in a jar inside the jar. Spring Boot reads that one in place, so it has to be stored and not compressed (0).
+# sed changes the first statement called claim_batch and nothing else, and diff has to find exactly one line that differs.
+RUN set -eux; \
+    jar xf taskrelay.jar BOOT-INF/lib; \
+    core=$(ls BOOT-INF/lib/taskrelay-core-*.jar); \
+    file=io/github/shikharsinha7/taskrelay/sql/statements.sql; \
+    jar xf "$core" "$file"; \
+    cp "$file" before.sql; \
+    sed -i '/^-- name: claim_batch$/,/^-- name: claim_keyed$/ s/FOR NO KEY UPDATE SKIP LOCKED/FOR NO KEY UPDATE/' "$file"; \
+    diff before.sql "$file" > difference.txt || true; \
+    test "$(grep -c '^>' difference.txt)" = 1; \
+    jar uf "$core" "$file"; \
+    jar u0f taskrelay.jar "$core"
+
+FROM taskrelay-bench:skip-locked
+COPY --from=change /change/taskrelay.jar /app/taskrelay.jar
+COPY --from=change /change/difference.txt /app/difference.txt

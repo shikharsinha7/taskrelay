@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W7.5 (the list of queues)   Last updated: 2026-12-27
+Project: TaskRelay   Step: W8.1 (the benchmark)   Last updated: 2026-12-29
 
 ## Checkpoint gates
 
@@ -58,7 +58,8 @@ Project: TaskRelay   Step: W7.5 (the list of queues)   Last updated: 2026-12-27
 | W7.3 | `feat(obs): Micrometer metrics for queues, workers, cron and the purge` | done |
 | W7.4 | `feat(obs): Prometheus and a Grafana dashboard in Compose` | done |
 | W7.5 | `perf(queue): list the queues without compiling the plan every time` (not in the plan) | done |
-| W8 | benchmarks, bloat experiment, README and docs; tag `v1.0` | next |
+| W8.1 | `perf: one-command benchmark for scaling, claim style and recovery` | done |
+| W8 | the benchmark on my laptop, README, DECISIONS and SCALING, the clip; tag `v1.0` | next |
 
 ## Checks run
 
@@ -287,13 +288,24 @@ Project: TaskRelay   Step: W7.5 (the list of queues)   Last updated: 2026-12-27
 | 2026-12-26 | Build sandbox | W7.5: the new tests of the week with six busy loops on the two cores | 114 of the core three times, 23 of the app four times and `ChaosTest` twice, all green |
 | 2026-12-26 | Build sandbox | W7.5: a database of W6.5 with 31,000 old and 600 dead jobs, brought up to date by the image of W7.5 | V6 and V7 ran, and the first process deleted 31,402 jobs. The 600 dead ones stay, and so do 7 that a table of somebody else refers to, which the log and the metrics say. `verify.sql` prints nothing. Workers of W6.5 go on working on the new database |
 | 2026-12-27 | Build sandbox | W7.5: both commands of `ci.yml` with all tests of week 7 | 815 tests = 780 in `test` (5 min 15 s) + 35 in `chaos-and-mutants` (2 min 49 s), none in both, none missing |
+| 2026-12-29 | GitHub Actions | CI #34 to #38 (W7.1 to W7.5) | green: 4 min 26 s, 4 min 18 s, 5 min 42 s, 5 min 5 s and 5 min 9 s |
+| 2026-12-29 | GitHub Actions | nightly-chaos #7 and #8, both before W7.4 and W7.5 were pushed | green, 5 min 11 s and 5 min 33 s |
+| 2026-12-29 | GitHub | W7.1 to W7.5 pushed; each commit compared with its snapshot | identical |
+| 2026-12-29 | My laptop | `./scripts/chaos.sh --jobs 20000 --kills 8 --dashboard` on `17e2301`, seed 503059983 | clean: 8 kills hit 40 running jobs, 20,000 effects for 20,000 jobs, the 5 poison pills dead, 96 attempts `lease_expired`, no violation in thirteen queries, 139 s. The dashboard opened and showed the right numbers. The 143 jobs/s are no speed: with five pills in only 20,000 jobs the workers die about three times as often per job as by default. The same run did 112 in the sandbox |
+| 2026-12-29 | Build sandbox | W8.1: `./mvnw verify` of `17e2301` before anything was changed | 815 tests green in 6 min 19 s |
+| 2026-12-29 | Build sandbox | W8.1: how long claims take, traced by the JVM (JEP 520), against the counter of the metrics | 34,503 calls traced and 34,501 counted; the two others came after the scrape. 1,138 jobs/s with tracing and 938 without, so it costs less than two runs differ |
+| 2026-12-29 | Build sandbox | W8.1: what sessions wait for at full speed | mostly for the write of the WAL. A small part, 0.4 of about 8 sessions, waited for another transaction although claims skip locked rows: a `complete` for the claim of another worker, which had locked the job before it found out that it was running. In design.md, section 7 |
+| 2026-12-29 | Build sandbox | W8.1: the benchmark in short runs, stopped with Ctrl+C in the middle of a run with 16 workers, then started again | it ended after 4 s and left no container and no volume. The same command went on with the run that had been cut off |
+| 2026-12-29 | Build sandbox | W8.1: the same, some runs later | it ended without a word: while 100 long jobs slept, no session was active, a `grep` found nothing, and that stopped the script. Now each run is a process of its own. An error ends that run, says in which line, and the others go on |
+| 2026-12-29 | Build sandbox | W8.1: a job deleted, an effect doubled, and an attempt opened again just before the checks (`--sabotage`), then SQL that fails | exit code 1 three times, with the right number in the right column, and 2 for the last one |
+| 2026-12-29 | Build sandbox | W8.1: `./mvnw verify` in a clean folder with an empty Maven cache | 825 tests green (621 in the core, 204 in the app) in 6 min 10 s |
 
 ## This step
 
-Done:      Week 7: a hung handler is ended and its job runs again, finished jobs and old slots disappear while `verify.sql` stays silent, and there is a
-           dashboard that shows what happens while workers are killed. And `GET /v1/queues` is four times as fast.
-Next:      W8: benchmarks, the bloat experiment, README and docs, then `v1.0`.
+Done:      `scripts/bench.sh` measures scaling, claim style, backlog depth, latency, a hot key, heartbeats and recovery in one command, and checks every result.
+Next:      the rest of week 8: the benchmark and `scripts/chaos.sh` on my laptop. Then README, DECISIONS, SCALING and the clip, and `v1.0`.
 Blocked:   Nothing.
-Not run yet: the dashboard on my laptop, CI and the nightly run with week 7.
+Not run yet: the benchmark on my laptop, and CI with week 8.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
-           concurrency limits per type, LedgerCore's webhooks on TaskRelay).
+           concurrency limits per type, LedgerCore's webhooks on TaskRelay). Claiming ahead isn't in the benchmark, because the
+           product doesn't do it.

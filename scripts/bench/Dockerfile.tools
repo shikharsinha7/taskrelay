@@ -1,0 +1,6 @@
+# The two programs that read what a run has left behind. In an image, so that the benchmark needs Docker and nothing else.
+FROM eclipse-temurin:25-jdk
+WORKDIR /tools
+COPY Claims.java Report.java ./
+RUN javac -d . Claims.java Report.java
+ENTRYPOINT ["java", "-Xmx512m", "-cp", "/tools"]

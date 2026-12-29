@@ -7,10 +7,10 @@ effect applied exactly once.
 [![ci](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml/badge.svg)](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml)
 [![nightly chaos](https://github.com/shikharsinha7/taskrelay/actions/workflows/nightly.yml/badge.svg)](https://github.com/shikharsinha7/taskrelay/actions/workflows/nightly.yml)
 
-**Status: after `v0.1-core`, on the way to `v1.0`.** The queue works, and so does cron, and there's a dashboard. The
-benchmarks are still to come. On my laptop, `scripts/chaos.sh` killed a busy worker container with `SIGKILL` 20 times
-while four of them worked through 100,000 jobs. Afterwards no job was missing or stuck, and no effect was applied twice
-([the numbers](#kill-it-at-random)).
+**Status: after `v0.1-core`, on the way to `v1.0`.** The queue works, and so does cron, and there's a dashboard. There's
+a benchmark too, but its numbers from my laptop are still to come. On my laptop, `scripts/chaos.sh` killed a busy worker
+container with `SIGKILL` 20 times while four of them worked through 100,000 jobs. Afterwards no job was missing or
+stuck, and no effect was applied twice ([the numbers](#kill-it-at-random)).
 
 Workers claim jobs, run them, keep their leases alive, retry failures, take over the jobs of a worker that died, and
 hand unfinished jobs back when they are shut down. Jobs can be enqueued, looked at, cancelled and replayed over HTTP,
@@ -196,7 +196,17 @@ on its own can't have that: in the build's chaos test on the same laptop, the pl
 jobs, and the query for it said so.
 
 Don't read a speed out of the time. Each job sleeps for 20 ms, so that a kill finds it at work, and the workers keep
-dying. The benchmark comes later.
+dying. For that there's a benchmark:
+
+```
+./scripts/bench.sh            # three rounds, less than 90 minutes. Stop it whenever you want, and the same command goes on
+./scripts/bench.sh --quick    # one round with short runs, to see whether it works here
+```
+
+It measures how the rate grows with the workers and what stops it, what `SKIP LOCKED` is worth, what a backlog, a hot
+serialization key and heartbeats cost, how long a job takes from the enqueue to its end, and how long until a killed
+worker's jobs are done. [docs/design.md](docs/design.md), section 8, says
+how, and why the numbers can be trusted.
 
 ## Run the tests
 
