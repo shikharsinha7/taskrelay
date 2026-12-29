@@ -13,6 +13,8 @@
 #   ./scripts/chaos.sh --schedule                       beside the jobs, a cron schedule fires every second. Only the workers run
 #                                                       schedulers then, and they get killed. It checks that no second is
 #                                                       missing and none has two jobs
+#   ./scripts/chaos.sh --dashboard                      with Prometheus and Grafana, to look at while the workers die:
+#                                                       http://localhost:3000. They stay until you delete them
 #
 # It has containers and a database of its own (Compose project "taskrelay-chaos"). The database of "docker compose up" isn't
 # touched. After a clean run its own is deleted. After any other it is kept, so that you can look into it, and the next
@@ -23,7 +25,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-JOBS=100000 WORKERS=4 KILLS=20 POISON=5 WORK_MS=20 HANDLER=effect LEASE=10 PATIENCE=180 KEYS=0 SCHEDULE=no
+JOBS=100000 WORKERS=4 KILLS=20 POISON=5 WORK_MS=20 HANDLER=effect LEASE=10 PATIENCE=180 KEYS=0 SCHEDULE=no DASHBOARD=no
 SEED=$((RANDOM * 32768 + RANDOM)) SABOTAGE='' FRESH=no BUILD=yes KEEP=no
 readonly PROJECT=taskrelay-chaos SLOTS=5 # SLOTS is the app's default (taskrelay.worker.slots)
 
@@ -36,6 +38,7 @@ while [[ $# -gt 0 ]]; do
     --keep) KEEP=yes; continue ;;         # keep this run's database even if it's clean
     --skip-build) BUILD=no; continue ;;   # the image taskrelay:local is there already
     --schedule) SCHEDULE=yes; continue ;; # a cron schedule fires every second while the workers are killed
+    --dashboard) DASHBOARD=yes; continue ;;
     -h | --help) sed -n '2,/^set -/{/^set -/d;s/^# \{0,1\}//;p}' "$0"; exit 0 ;;
   esac
   [[ $# -gt 0 ]] || cannot_run "unknown option, or one without a value: $option"
@@ -63,6 +66,7 @@ done
 ((PATIENCE >= 2 * LEASE + 30)) || cannot_run "--patience must be longer than it takes to take a job back, $((2 * LEASE + 30)) s with this lease"
 ((JOBS >= 10 * (KILLS + POISON))) || cannot_run "too few jobs for $KILLS kills and $POISON poison pills"
 ((JOBS >= 20 * KEYS)) || cannot_run "too few jobs for $KEYS keys. Every key needs 20"
+[[ $DASHBOARD == no || $SCHEDULE == no ]] || cannot_run "--dashboard shows what the API's process knows about the queue, and --schedule stops that process"
 case $HANDLER in # and the table with one row for each time it did its work
   effect) EFFECTS=effects_txn ;;
   effect_plain) EFFECTS=effects_plain ;;
@@ -85,7 +89,7 @@ if [[ -n $(docker volume ls -q --filter "name=^${PROJECT}_pgdata$") ]]; then
     "If you don't need it any more, run this again with --fresh, and it will be deleted"
   say "deleting the database of an earlier run (volume ${PROJECT}_pgdata), as --fresh says"
 fi
-compose down -v --remove-orphans >/dev/null 2>&1 || cannot_run "docker compose doesn't work here. It has to be 2.24 or later"
+compose --profile metrics down -v --remove-orphans >/dev/null 2>&1 || cannot_run "docker compose doesn't work here. It has to be 2.24 or later"
 
 if [[ $BUILD == yes ]]; then
   say "building the image"
@@ -98,10 +102,11 @@ on_exit() {
   [[ $FINISHED == no ]] || exit "$code"
   echo
   say "stopping the containers. The database is kept (volume ${PROJECT}_pgdata)"
-  compose stop -t 5 >/dev/null 2>&1 || true
+  compose --profile metrics stop -t 5 >/dev/null 2>&1 || true
   echo "To look into it:  docker compose -p $PROJECT start postgres"
   echo "                  docker compose -p $PROJECT exec postgres psql -U relay_owner -d taskrelay"
-  echo "To delete it:     docker compose -p $PROJECT down -v"
+  [[ $DASHBOARD == no ]] || echo "                  docker compose -p $PROJECT --profile metrics start prometheus grafana"
+  echo "To delete it:     docker compose -p $PROJECT --profile metrics down -v"
   exit "$code"
 }
 trap on_exit EXIT
@@ -110,6 +115,15 @@ trap 'exit 130' INT TERM
 say "starting PostgreSQL and the API"
 compose up -d --wait --no-build postgres api >/dev/null 2>&1 || { compose logs --tail 50; exit 2; }
 POSTGRES=$(compose ps -q postgres)
+if [[ $DASHBOARD == yes ]]; then
+  say "starting Prometheus and Grafana"
+  compose --profile metrics up -d --wait --no-build prometheus grafana >/dev/null 2>&1 || {
+    FINISHED=yes # there's nothing in the database yet that somebody would want to keep
+    compose --profile metrics down -v >/dev/null 2>&1
+    cannot_run "Prometheus and Grafana didn't start. Is something else at port 3000, such as the dashboard of \"docker compose up\"?"
+  }
+  say "the dashboard is at http://localhost:3000"
+fi
 
 say "enqueueing $JOBS jobs of type $HANDLER"
 key_of_job=NULL
@@ -343,5 +357,10 @@ if [[ $KEEP == yes ]]; then
   exit 0
 fi
 FINISHED=yes
+if [[ $DASHBOARD == yes ]]; then
+  say "the dashboard stays at http://localhost:3000, with everything behind it. To delete all of it:"
+  echo "                  docker compose -p $PROJECT --profile metrics down -v"
+  exit 0
+fi
 say "deleting this run's own containers and database"
 compose down -v >/dev/null 2>&1

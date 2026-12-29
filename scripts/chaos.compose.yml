@@ -5,3 +5,6 @@ services:
     ports: !reset []
   api:
     ports: !reset []
+  # For --dashboard. Grafana keeps its port, because somebody wants to look at it.
+  prometheus:
+    ports: !reset []

@@ -1,0 +1,11 @@
+# Grafana reads this when it starts, and looks every ten seconds whether the dashboard's file has changed.
+apiVersion: 1
+
+providers:
+  - name: taskrelay
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false     # the file is the only truth: ops/grafana/dashboards/taskrelay.json
+    updateIntervalSeconds: 10
+    options:
+      path: /etc/grafana/dashboards

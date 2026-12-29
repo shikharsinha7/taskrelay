@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W7.3 (metrics)   Last updated: 2026-12-27
+Project: TaskRelay   Step: W7.4 (the dashboard)   Last updated: 2026-12-27
 
 ## Checkpoint gates
 
@@ -56,8 +56,8 @@ Project: TaskRelay   Step: W7.3 (metrics)   Last updated: 2026-12-27
 | W7.1 | `feat(worker): max_runtime ends a handler that hangs` | done |
 | W7.2 | `feat(retention): batched purge of finished jobs and old slots` | done |
 | W7.3 | `feat(obs): Micrometer metrics for queues, workers, cron and the purge` | done |
-| W7.4 | `feat(obs): Prometheus and a Grafana dashboard in Compose` | next |
-| W7.5 | `perf(queue): list the queues without compiling the plan every time` (not in the plan) | |
+| W7.4 | `feat(obs): Prometheus and a Grafana dashboard in Compose` | done |
+| W7.5 | `perf(queue): list the queues without compiling the plan every time` (not in the plan) | next |
 | W8 | benchmarks, bloat experiment, README and docs; tag `v1.0` | |
 
 ## Checks run
@@ -269,11 +269,20 @@ Project: TaskRelay   Step: W7.3 (metrics)   Last updated: 2026-12-27
 | 2026-12-27 | Build sandbox | W7.3: `./mvnw verify` in a clean folder with an empty Maven cache | 813 tests green (610 in the core, 203 in the app) in 6 min 37 s |
 | 2026-12-26 | Build sandbox | W7.3: the counters of an API process and a worker compared with the database, after jobs that succeeded, failed, died, ran into their limit or had an unknown type, a run of a schedule and one that was triggered | equal, every one of them (`ScrapeTest`) |
 | 2026-12-26 | Build sandbox | W7.3: 85 mutants (16 of the statements, 42 of what the core tells and when, 27 of the app's metrics) | 85 of 85 caught. Six survived at first, among them a heartbeat that is refused and isn't counted, and a gap in a schedule that is counted although its transaction was rolled back. Two more survived because the code did the same thing twice; it does it once now |
+| 2026-12-27 | Build sandbox | W7.4: `./mvnw verify` in a clean folder with an empty Maven cache | 814 tests green (610 in the core, 204 in the app) in 6 min 53 s |
+| 2026-12-26 | Build sandbox | W7.4: `docker compose --profile metrics up`, then jobs of every kind, a schedule every 5 s, 20,000 old jobs, one worker killed with `SIGKILL`, the other frozen for 45 s | Every panel looked at in a browser. The killed worker is gone from the first line after 5 s, its 5 jobs are taken back, the frozen one's 5 completions are refused, the old jobs are deleted, and the rate goes on without a jump when a worker begins anew |
+| 2026-12-26 | Build sandbox | W7.4: PostgreSQL stopped for 40 s, then the API's process | Gaps, and "no answer" where the numbers were. In the first version that was green. Each alert of metrics.md was tried as a query, and the one with `absent()` fired both times |
+| 2026-12-26 | Build sandbox | W7.4: `effect_hangs` in all three ways over HTTP | A sleeping one and one inside `pg_sleep` failed after 5 s with the real reason and succeeded at the next attempt. With ten stubborn ones all ten slots were lost, `/actuator/health` said `DOWN`, Docker called both workers unhealthy after 100 s, and the age of the oldest ready job grew. After a restart everything was done |
+| 2026-12-26 | Build sandbox | W7.4: `verify.sql` after all that | nothing |
+| 2026-12-26 | Build sandbox | W7.4: five mistakes planted in the dashboard and in metrics.md | all five noticed by `ScrapeTest`: a depth that is added up, a rate of a sum, a counter without a rate, a metric that doesn't exist, one that isn't documented |
+| 2026-12-26 | Build sandbox | W7.4: `scripts/chaos.sh --dashboard`, 45,000 jobs and 12 kills, another worker frozen by hand | clean. 27 workers died within four minutes, 12 of the kills and 15 of the poison pills. Prometheus had seen 87 % of the successes and 76 % of the expired leases, because a killed worker takes its last counts with it and a new one is seen a few seconds late |
+| 2026-12-26 | Build sandbox | W7.4: a full build on a slow run | red: `MutantsTest` had missed the completion without its token. Since W7.1 a worker closes the connection of a handler that goes on after its lease is lost, and here that came before the zombie woke up. So it failed, and nobody tried the token. Made certain by closing the connection at once: without the token, the old test was green and the new one is red. A frozen worker in the tests can't close anything now. The fix is in W7.1 |
+| 2026-12-27 | Build sandbox | W7.4: the final dashboard with three workers and a steady backlog. Within eight minutes four of them were killed with `SIGKILL`, and one was frozen for 45 s with four jobs | The kills and the freeze can be seen in the workers, the slots, the throughput and the leases that expired, and the four late writes in a panel of their own. That one looks back five minutes: with one minute they were gone after ten seconds, because Prometheus can't ask a frozen worker. In the end 131,665 jobs had succeeded with 131,665 effects, and `verify.sql` printed nothing |
 
 ## This step
 
-Done:      Every process counts what it does, and the API's process reports what only the database knows. All of it is at `/actuator/prometheus`.
-Next:      W7.4: Prometheus and Grafana.
+Done:      `docker compose --profile metrics up` starts Prometheus and Grafana with a dashboard that shows what happens while workers are killed.
+Next:      W7.5: the list of queues, which was slow for the same reason as the metrics.
 Blocked:   Nothing.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
            concurrency limits per type, LedgerCore's webhooks on TaskRelay).

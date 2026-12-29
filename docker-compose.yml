@@ -1,5 +1,5 @@
 # docker-compose.yml
-# `docker compose up --build` starts PostgreSQL 16, the API and two workers. Prometheus and Grafana join later.
+# `docker compose up --build` starts PostgreSQL 16, the API and two workers. With `--profile metrics` it's Prometheus and Grafana too.
 # Passwords here are for a local machine only.
 name: taskrelay
 
@@ -81,5 +81,51 @@ services:
       replicas: 2
     mem_limit: 320m
 
+  # The dashboard, only when it's asked for: docker compose --profile metrics up --build -d --wait, then http://localhost:3000
+  # Everything they need comes from the files in ops/. Nothing has to be clicked together.
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    profiles: [metrics]
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - ./ops/prometheus:/etc/prometheus:ro
+      - prometheus:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9090/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 256m
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    profiles: [metrics]
+    environment:
+      # Whoever can reach this port may look, without a password. That's this machine only. Nobody can log in or change anything:
+      # there is no admin, and the dashboard is a file.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/taskrelay.json
+      # It asks nobody on the internet for anything.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    ports: ["127.0.0.1:3000:3000"]
+    volumes:
+      - ./ops/grafana/datasource.yml:/etc/grafana/provisioning/datasources/taskrelay.yml:ro
+      - ./ops/grafana/dashboards.yml:/etc/grafana/provisioning/dashboards/taskrelay.yml:ro
+      - ./ops/grafana/dashboards:/etc/grafana/dashboards:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+    mem_limit: 512m
+
 volumes:
   pgdata:
+  prometheus:                           # only used by the profile "metrics"

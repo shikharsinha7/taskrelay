@@ -5,4 +5,5 @@
 **/*.iml
 **/*.log
 docs/
+ops/
 scripts/

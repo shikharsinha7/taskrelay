@@ -118,24 +118,48 @@ class ScrapeTest {
                 .isPositive();
     }
 
-    /** Whatever the docs talk about has to be there, or somebody will look for it at three in the morning. And the other way round. */
+    /** Whatever the dashboard or the docs talk about has to be there, or somebody will look for it at three in the morning. And the other way round. */
     @Test
     void everyMetricThatIsNamedSomewhereIsThereAndEveryOneHasItsLineInTheDocs() throws IOException {
         Set<String> scraped = samples().map(line -> line.split("[{ ]")[0]).collect(Collectors.toSet());
         Set<String> named = new TreeSet<>();
-        for (Path file : List.of(Path.of("../README.md"), Path.of("../docs"))) {
+        for (Path file : List.of(Path.of("../README.md"), Path.of("../docs"), Path.of("../ops"))) {
             try (Stream<Path> files = Files.walk(file)) {
                 for (Path each : files.filter(Files::isRegularFile).toList()) {
                     METRIC.matcher(Files.readString(each)).results().map(MatchResult::group).forEach(named::add);
                 }
             }
         }
-        assertThat(named).as("in the docs").hasSizeGreaterThan(20).allSatisfy(name ->
+        assertThat(named).as("in the docs and on the dashboard").hasSizeGreaterThan(20).allSatisfy(name ->
                 assertThat(scraped).as(name).anyMatch(sample -> sample.equals(name) || (sample.startsWith(name) && sample.substring(name.length()).matches("_(bucket|count|sum|max)"))));
 
         String docs = Files.readString(Path.of("../docs/metrics.md"));
         assertThat(scraped.stream().filter(name -> name.startsWith("taskrelay_")).map(name -> name.replaceFirst("_(bucket|count|sum|max)$", "")).distinct())
                 .allSatisfy(name -> assertThat(docs).contains("`" + name));
+    }
+
+    /**
+     * Every process says the same about the database, so its numbers must not be added up. A counter must be, but it says nothing before it's a rate, and the
+     * rate comes first: a worker that begins anew at zero would look like a fall of the sum.
+     */
+    @Test
+    void theDashboardAddsUpOnlyWhatEachProcessCountsForItself() throws IOException {
+        Set<String> aboutTheDatabase = all().lines().filter(line -> line.startsWith("# HELP") && line.endsWith("use max, not sum"))
+                .map(line -> line.split(" ")[2]).collect(Collectors.toSet());
+        List<String> queries = Pattern.compile("\"expr\": \"((?:[^\"\\\\]|\\\\.)*)\"").matcher(Files.readString(Path.of("../ops/grafana/dashboards/taskrelay.json")))
+                .results().map(found -> found.group(1)).toList();
+
+        assertThat(aboutTheDatabase).hasSize(11);
+        assertThat(queries).hasSizeGreaterThan(30).allSatisfy(query -> assertThat(METRIC.matcher(query).results()).allSatisfy(metric -> {
+            String before = query.substring(0, metric.start());
+            if (aboutTheDatabase.contains(metric.group())) {
+                assertThat(before).as(query).matches(".*max(?: by \\([a-z, ]+\\) )?\\($");
+            } else if (metric.group().matches(".*_(total|bucket)")) {
+                assertThat(before).as(query).matches(".*sum(?: by \\([a-z, ]+\\) )?\\((rate|increase)\\($");
+            } else {
+                assertThat(before).as(query).endsWith("sum(");
+            }
+        }));
     }
 
     /** Anybody who can reach the port can read this. So it must not say anything about a single job. */

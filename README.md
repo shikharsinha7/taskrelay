@@ -7,10 +7,10 @@ effect applied exactly once.
 [![ci](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml/badge.svg)](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml)
 [![nightly chaos](https://github.com/shikharsinha7/taskrelay/actions/workflows/nightly.yml/badge.svg)](https://github.com/shikharsinha7/taskrelay/actions/workflows/nightly.yml)
 
-**Status: after `v0.1-core`, on the way to `v1.0`.** The queue works, and so does cron. It counts what it does. The
-dashboard and the benchmarks are still to come. On my laptop, `scripts/chaos.sh` killed a busy worker container with
-`SIGKILL` 20 times while four of them worked through 100,000 jobs. Afterwards no job was missing or stuck, and no effect
-was applied twice ([the numbers](#kill-it-at-random)).
+**Status: after `v0.1-core`, on the way to `v1.0`.** The queue works, and so does cron, and there's a dashboard. The
+benchmarks are still to come. On my laptop, `scripts/chaos.sh` killed a busy worker container with `SIGKILL` 20 times
+while four of them worked through 100,000 jobs. Afterwards no job was missing or stuck, and no effect was applied twice
+([the numbers](#kill-it-at-random)).
 
 Workers claim jobs, run them, keep their leases alive, retry failures, take over the jobs of a worker that died, and
 hand unfinished jobs back when they are shut down. Jobs can be enqueued, looked at, cancelled and replayed over HTTP,
@@ -146,12 +146,20 @@ nothing:
 docker compose exec -T postgres psql -U relay_owner -d taskrelay -At < scripts/verify.sql
 ```
 
-### Metrics
+### Metrics and a dashboard
 
-Every process has them at `/actuator/prometheus`, the API at `localhost:8080/actuator/prometheus`. A worker counts what
-it does: claims, attempts and how they end, how long jobs wait and run, expired leases, writes that were refused. The
-API's process also reports what only the database knows, such as how many jobs a queue has and how long the oldest has
-been waiting. No token is needed, so don't let a proxy pass on `/actuator` to the outside.
+```
+docker compose --profile metrics up --build -d --wait
+```
+
+This starts Prometheus and Grafana too, and the dashboard is at [localhost:3000](http://localhost:3000). There's nothing
+to log in to and nothing to set up. The first time it downloads about 640 MB. Without the profile everything stays as it
+was. To stop all of it, say the profile again: `docker compose --profile metrics down`.
+
+Every process has its metrics at `/actuator/prometheus`, the API at `localhost:8080/actuator/prometheus`. A worker
+counts what it does: claims, attempts and how they end, how long jobs wait and run, expired leases, writes that were
+refused. The API's process also reports what only the database knows, such as how many jobs a queue has and how long the
+oldest has been waiting. No token is needed, so don't let a proxy pass on `/actuator` to the outside.
 
 If you alert on one thing, take `taskrelay_oldest_ready_age_seconds`. [docs/metrics.md](docs/metrics.md) says why.
 
@@ -167,6 +175,7 @@ all is over, it counts the jobs, runs the thirteen queries, and ends with exit c
 ./scripts/chaos.sh --jobs 5000 --kills 4 --handler effect_plain   # has to fail: this handler isn't protected
 ./scripts/chaos.sh --keys 50                                      # every second job has one of 50 serialization keys
 ./scripts/chaos.sh --schedule                                     # a cron schedule fires every second beside the jobs
+./scripts/chaos.sh --dashboard                                    # with the dashboard, to watch it happen: localhost:3000
 ```
 
 It doesn't touch the database that `docker compose up` uses.
@@ -204,8 +213,9 @@ Needs JDK 25 and a running Docker daemon: the tests start a real PostgreSQL 16 w
 
 ## Stack
 
-Java 25, plain JDBC, Spring Boot 4 (the app only), Flyway, PostgreSQL 16, JUnit and Testcontainers. No Redis, no Kafka
-and no scheduler library: the point is how far PostgreSQL alone goes.
+Java 25, plain JDBC, Spring Boot 4 (the app only), Flyway, PostgreSQL 16, JUnit and Testcontainers. Prometheus and
+Grafana for whoever wants to look. No Redis, no Kafka and no scheduler library: the point is how far PostgreSQL alone
+goes.
 
 ## How this was built
 

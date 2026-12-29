@@ -1,0 +1,27 @@
+# What Prometheus asks, and how often. docker-compose.yml starts it with the profile "metrics".
+global:
+  scrape_interval: 5s         # a killed worker takes what it has counted since the last scrape with it, so not the usual 15 s or more
+
+storage:
+  tsdb:
+    retention:
+      time: 3d
+
+scrape_configs:
+  - job_name: taskrelay
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["api:8080"]
+        labels: { role: api }
+    # Compose's DNS has one address for each worker that is there right now, so new ones are found, and killed ones forgotten, without
+    # changing this file: docker compose up --scale worker=4
+    dns_sd_configs:
+      - names: [worker]
+        type: A
+        port: 8080
+        refresh_interval: 5s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        regex: worker
+        target_label: role
+        replacement: worker

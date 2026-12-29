@@ -1,9 +1,34 @@
 # Metrics
 
 What Prometheus finds at `/actuator/prometheus`, what each number is good for, and which ones to be woken up by. A test
-reads a real scrape and checks that every metric named here, in [failure-modes.md](failure-modes.md) and in
-[design.md](design.md) is in it, and that none is missing here
+reads a real scrape and checks that every metric named here, in [failure-modes.md](failure-modes.md), in
+[design.md](design.md) and on the dashboard is in it, and that none is missing here
 (`ScrapeTest.everyMetricThatIsNamedSomewhereIsThereAndEveryOneHasItsLineInTheDocs`).
+
+## The dashboard
+
+```
+docker compose --profile metrics up --build -d --wait
+```
+
+Then it's at [localhost:3000](http://localhost:3000), and Prometheus is at [localhost:9090](http://localhost:9090), both
+on this machine only. Everybody may look, and nobody can change anything: the dashboard is a file,
+`ops/grafana/dashboards/taskrelay.json`. Change the file, and Grafana has it ten seconds later.
+`ops/prometheus/prometheus.yml` says whom Prometheus asks. It finds the workers by the name of their service, so new
+ones are there by themselves: `docker compose up -d --scale worker=4`. To stop all of it, say the profile again, or
+these two stay: `docker compose --profile metrics down`.
+
+To see it move, let workers die. `./scripts/chaos.sh --jobs 20000 --kills 8 --dashboard` does it with a database of its
+own. A killed worker doesn't come back, so it can't write too late. For that one has to be frozen for longer than its
+lease, while it has a job:
+
+```
+docker pause taskrelay-worker-1; sleep 45; docker unpause taskrelay-worker-1
+```
+
+What to expect: a gap where the database couldn't be asked, or the API's process was down. "No answer" in red instead of
+an old number. And nothing at all in the panels about times when nobody has claimed or finished a job: there is no half
+of nothing.
 
 ## If you only alert on one thing
 
@@ -64,7 +89,8 @@ The histograms also have a `_max`, the highest value of the last minutes, which 
 
 The API's process asks the database every five seconds (`taskrelay.metrics.every`), and a scrape reads what it has
 found. The workers don't report these numbers. They are about the whole database, so each worker would say the same, and
-`sum()` would multiply it. With more than one API process that happens too, so **use `max`, never `sum`**.
+`sum()` would multiply it. With more than one API process that happens too, so **use `max`, never `sum`**. The dashboard
+does.
 
 | Metric | Labels | What it says |
 |---|---|---|
@@ -102,7 +128,9 @@ ahead of the database because of a rollback. With kills it can be behind:
 
 | | Database | Counters |
 |---|---|---|
-| A killed worker | has all of its results | It takes its counters with it. Prometheus has what it saw at its last scrape, so up to one interval is missing. `rate` and `increase` go on correctly with the new worker, which begins at zero |
+| A killed worker | has all of its results | It takes what it has counted since the last scrape with it |
+| A new worker | has all of its results | What it counts before its first scrape is missing in `rate` and `increase`, up to ten seconds of it. Prometheus sees a counter that is at 300, and can't know that it began at zero. From then on all is right |
+| A worker that was frozen and comes back | has refused its writes | While it's frozen, Prometheus can't ask it. `increase` over a time that is shorter than the freeze sees nothing, so the dashboard looks back five minutes for these |
 | Killed between a commit and the count, or the answer to the commit was lost | One result | None |
 | A claim whose answer was lost | The jobs are running, until their leases end | Not claimed, and later one expired lease each |
 | `lease_expired` that becomes `fenced` | One row that changes | Two different counters: the reaper has counted an expired lease, and the worker that came back a refused write. So `taskrelay_leases_expired_total` is `lease_expired` and `fenced` in the table together |

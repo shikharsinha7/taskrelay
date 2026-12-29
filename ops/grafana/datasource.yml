@@ -1,0 +1,14 @@
+# Grafana reads this when it starts (docs/metrics.md).
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus           # the dashboard's panels refer to it by this
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 5s        # as in prometheus.yml. Grafana works out from it over how much time a rate has to go at least
+      httpMethod: POST

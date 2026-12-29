@@ -949,6 +949,27 @@ It has only the queue, and the log has the type.
 *No token.* Prometheus should need none, and there is nothing from a single job in it. It's on the same port as the
 health check, which Compose publishes on this machine only.
 
+**The dashboard** (W7.4) is Prometheus and Grafana in Compose, behind the profile `metrics`, so that a plain `docker
+compose up` stays as it is. The plan's versions, Prometheus 2.55.0 and Grafana 11.2.0, are old by now, so it's 3.17.0
+and 13.4.1, each with its full number, because a tag like `latest` would be something else next month. Both ports are
+open on this machine only.
+
+- *All of it comes from files:* the data source, the dashboard, and whom Prometheus asks. Nobody can log in, and there's
+  no admin with a well-known password.
+- *Workers are found by DNS.* Compose's DNS has an address for each container of a service. Prometheus asks it every 5
+  s, so a killed worker is forgotten and a new one is found.
+- *What each process counts is added up, first the rate and then the sum.* `rate` knows what a new beginning at zero is,
+  but only for one process. *What the database says is never added up,* but the highest is taken. A test reads each
+  query of the dashboard and checks both (`ScrapeTest.theDashboardAddsUpOnlyWhatEachProcessCountsForItself`).
+- *A number that is missing is red.* In the first version "no answer" was green, because no value counted as less than
+  the first threshold.
+- *What gets lost with a worker:* what it has counted since the last scrape, 5 s at most, and what the new one counts
+  before its first, up to 10 s. In a chaos run in the build sandbox, 27 workers died within four minutes, and Prometheus
+  had seen 87 % of the 45,000 successes and 76 % of the 117 expired leases. With workers that live for hours nothing of
+  that can be noticed. So the dashboard is for seeing that something happens, and roughly how much, and `verify.sql` is
+  for whether all is right.
+- *To watch it while workers die:* `scripts/chaos.sh --dashboard`.
+
 **Deleting a schedule** deletes the record of its runs with it (a foreign key refuses it otherwise). The jobs it created
 stay. A schedule that fires every second has 86,400 runs a day, and after some months they can't be deleted within the 5
 s that a statement has. So they go in pieces of 100,000, the oldest first, each in a transaction of its own, and the
@@ -1118,10 +1139,10 @@ and long everywhere else, so a slow machine can't expire one by accident.
 9. **Metrics** (W7.3). `QueueEventsTest` lets jobs end in every way there is and compares what the core has told with
    the database, for a worker, a reaper, a zombie, a scheduler and the purge. It also looks into the database at the
    moment of each call, and what is told has to be committed. `ScrapeTest` starts an API process and a worker and reads
-   what Prometheus would: the sums have to be the database's, every metric that a document names has to be there, and
-   nothing from a job may be. The chaos run counts too (`ChaosTest`). Its workers die, but here the counters survive
-   them. So the successes and failures of 3,000 jobs have to be counted exactly. Expired leases and claims may be a
-   little behind, because a reaper or a claim can be cut off after its commit.
+   what Prometheus would: the sums have to be the database's, every metric that a document or the dashboard names has to
+   be there, and nothing from a job may be. The chaos run counts too (`ChaosTest`). Its workers die, but here the
+   counters survive them. So the successes and failures of 3,000 jobs have to be counted exactly. Expired leases and
+   claims may be a little behind, because a reaper or a claim can be cut off after its commit.
 
 ## 9. Open questions
 
