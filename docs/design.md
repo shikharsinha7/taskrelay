@@ -701,7 +701,7 @@ none.
 
 **The SQL lives in one file**, `statements.sql` in the core, each statement under a name and with named parameters.
 `SqlFile` reads it, `Query` runs one of them. The file is based on the plan's checked statements. Besides `finished_at`
-(rule 7) it changes twelve things: both claims visit one priority after the other (below); a claim reads the lease
+(rule 7) it changes thirteen things: both claims visit one priority after the other (below); a claim reads the lease
 length from the queue's row instead of being told; `enqueue` takes the caller's `max_attempts`; a delay is added to the
 database's clock instead of the caller's; `claim_keyed` respects a paused queue (the plan's version kept handing out
 keyed jobs); `metrics_queues` does the work of two of the plan's statements and reads neither the whole table nor each
@@ -721,6 +721,15 @@ its batch. The lock stays until the claim commits, and if the job is done by the
 harmless: a claim is one statement and never waits for anything itself. The benchmark's look at what sessions wait for
 showed it, in the build sandbox 0.4 of about 8 active sessions on average, and `pg_blocking_pids` said whom they waited
 for.
+
+**A job is found by its id.** Obvious, but PostgreSQL did something else (W8.3). `complete`, `fail`, `heartbeat` and
+`release_lease` say `id = ? AND lease_token = ? AND status = 'running'`, and there is an index of all running jobs, for
+the reaper. When the table was analyzed, hardly any job was running, so reading that whole index looked exactly as cheap
+as the primary key, and PostgreSQL took it and kept the plan. With twenty jobs running that costs little. With a
+transaction held open, the entries of all jobs that have ever run since stay in there, and each completion read 1,349
+pages on average, 1.4 ms instead of 0.5. `replay_dead` did the same with the index of the dead jobs. Now they ask for
+`status || '' = 'running'`. It means the same, but no index fits it, and what is left is the primary key: 16 pages,
+whatever else is going on. `JobByIdTest` looks at the plans.
 
 **One priority after the other.** The claim index is ordered by queue, priority, `run_at` and id. The plan's claim read
 it from the top until it had enough ready jobs, and that has a trap. When a type of job with a high priority fails, all

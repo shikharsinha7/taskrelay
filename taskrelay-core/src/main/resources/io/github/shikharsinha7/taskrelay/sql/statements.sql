@@ -113,18 +113,20 @@ FROM claimed;
 -- name: heartbeat
 -- Extend the lease. No row back: the lease is lost, so stop the handler and don't commit its effects.
 -- NOWAIT: if somebody has the row locked, this fails at once (55P03) and is tried again soon. One thread sends the
--- heartbeats of all jobs, so it must not wait for one of them. NO KEY: see "reap".
+-- heartbeats of all jobs, so it must not wait for one of them. NO KEY: see "reap". The odd way to ask for the status: see "complete".
 UPDATE jobs SET lease_until = now() + make_interval(secs => :lease_seconds), updated_at = now()
-WHERE id = (SELECT id FROM jobs WHERE id = :id AND lease_token = :lease_token AND status = 'running'
+WHERE id = (SELECT id FROM jobs WHERE id = :id AND lease_token = :lease_token AND status || '' = 'running'
             FOR NO KEY UPDATE NOWAIT)
 RETURNING lease_until;
 
 -- name: complete
 -- No row back: this worker is a zombie and must roll back. For a transactional handler this is the last statement
 -- before COMMIT, so finished_at uses clock_timestamp(): now() would be when the handler's transaction began.
+-- status || '' keeps PostgreSQL from finding the job in the index of all running ones. When hardly any job was running at the last ANALYZE, that looks as
+-- cheap as the primary key, and the plan is kept: then each completion reads all jobs that are running, and what is left of those that were.
 UPDATE jobs SET status = 'succeeded', finished_at = clock_timestamp(),
        lease_token = NULL, lease_until = NULL, worker_id = NULL, updated_at = clock_timestamp()
-WHERE id = :id AND lease_token = :lease_token AND status = 'running'
+WHERE id = :id AND lease_token = :lease_token AND status || '' = 'running'
 RETURNING id;
 
 -- name: complete_attempt
@@ -134,14 +136,14 @@ WHERE job_id = :id AND lease_token = :lease_token AND outcome IS NULL;
 
 -- name: fail
 -- Retry with backoff, or go dead when the attempts are used up or the handler said not to retry (:force_dead).
--- The backoff counts from the last replay.
+-- The backoff counts from the last replay. status || '': see "complete".
 UPDATE jobs SET
    status      = CASE WHEN :force_dead OR attempts >= max_attempts THEN 'dead' ELSE 'queued' END,
    run_at      = CASE WHEN :force_dead OR attempts >= max_attempts THEN run_at ELSE now() + retry_delay(attempts - attempts_before) END,
    finished_at = CASE WHEN :force_dead OR attempts >= max_attempts THEN now() END,
    last_error  = left(:error, 500),
    lease_token = NULL, lease_until = NULL, worker_id = NULL, updated_at = now()
-WHERE id = :id AND lease_token = :lease_token AND status = 'running'
+WHERE id = :id AND lease_token = :lease_token AND status || '' = 'running'
 RETURNING status;
 
 -- name: note_attempt
@@ -190,12 +192,12 @@ WHERE job_id = :id AND lease_token = :lease_token AND outcome = 'lease_expired';
 -- name: release_lease
 -- Hand an unfinished job back WITHOUT using up an attempt. The attempt row goes too, so numbers stay 1, 2, 3, ...
 -- At shutdown :delay_seconds is 0, and the job keeps its old run_at and with it its place in the queue. For a job type this
--- worker doesn't know it is 30, so that the same worker doesn't claim the job again at once, over and over.
+-- worker doesn't know it is 30, so that the same worker doesn't claim the job again at once, over and over. status || '': see "complete".
 WITH released AS (
   UPDATE jobs SET status = 'queued', attempts = attempts - 1,
          run_at = CASE WHEN :delay_seconds > 0 THEN now() + make_interval(secs => :delay_seconds) ELSE run_at END,
          lease_token = NULL, lease_until = NULL, worker_id = NULL, updated_at = now()
-  WHERE id = :id AND lease_token = :lease_token AND status = 'running'
+  WHERE id = :id AND lease_token = :lease_token AND status || '' = 'running'
   RETURNING id
 )
 DELETE FROM job_attempts a USING released r WHERE a.job_id = r.id AND a.lease_token = :lease_token
@@ -213,9 +215,10 @@ RETURNING id;
 -- A dead job starts over: ready after the delay, with as many attempts as it was enqueued with. attempts keeps counting, because
 -- attempt numbers are unique per job. max_attempts moves up instead, and attempts_before marks where the new budget begins.
 -- What made it dead stays in the history. Fails with 23505 if a newer job has taken this job's dedupe_key.
+-- status || '': see "complete". Here it's the index of the dead jobs.
 UPDATE jobs SET status = 'queued', run_at = now() + make_interval(secs => :delay_seconds), finished_at = NULL, last_error = NULL, updated_at = now(),
        max_attempts = attempts + (max_attempts - attempts_before), attempts_before = attempts
-WHERE id = :id AND status = 'dead'
+WHERE id = :id AND status || '' = 'dead'
 RETURNING id;
 
 -- name: find_status

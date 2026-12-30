@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W8.2 (the bloat experiment)   Last updated: 2026-12-29
+Project: TaskRelay   Step: W8.3 (completions by the primary key)   Last updated: 2026-12-29
 
 ## Checkpoint gates
 
@@ -60,6 +60,7 @@ Project: TaskRelay   Step: W8.2 (the bloat experiment)   Last updated: 2026-12-2
 | W7.5 | `perf(queue): list the queues without compiling the plan every time` (not in the plan) | done |
 | W8.1 | `perf: one-command benchmark for scaling, claim style and recovery` | done |
 | W8.2 | `perf: bloat experiment with and without a held-open transaction` | done |
+| W8.3 | `perf(worker): completions and heartbeats find their job by its id` (not in the plan) | done |
 | W8 | the benchmark on my laptop, README, DECISIONS and SCALING, the clip; tag `v1.0` | next |
 
 ## Checks run
@@ -304,10 +305,14 @@ Project: TaskRelay   Step: W8.2 (the bloat experiment)   Last updated: 2026-12-2
 | 2026-12-29 | Build sandbox | W8.2: which open transaction holds vacuum back | one in REPEATABLE READ that has read a row does, and one that has written something. One in READ COMMITTED that has only read and is idle doesn't: no `backend_xmin` and no `backend_xid` |
 | 2026-12-29 | Build sandbox | W8.2 to W8.4: the whole benchmark, start to finish, with the code of W8.4 | 64 of 66 runs in 87 minutes, then the time was up; the same command did the last two. 3,687,102 jobs, none lost, no effect twice, no violation. The numbers stay here, because they are the sandbox's: 2,355 jobs/s with four processes and `SKIP LOCKED`, 1,846 without. With a transaction held open it fell from 1,279 to 367 within 100 s, and without one it was at 2,806 in the end |
 | 2026-12-29 | Build sandbox | W8.2: `./mvnw verify` in a clean folder with an empty Maven cache | 826 tests green (622 in the core, 204 in the app) in 6 min 20 s |
+| 2026-12-29 | Build sandbox | W8.3: with a transaction held open for 100 s, before and after | `complete` read 1,349 pages on average and took 1.39 ms, now 16 pages and 0.56 ms. PostgreSQL had looked for the job in the index of all running ones |
+| 2026-12-29 | Build sandbox | W8.3: the plans of all 49 statements with 4 million jobs, analyzed and not | five looked in the wrong index: `complete`, `fail`, `heartbeat`, `release_lease` and `replay_dead`. Only `metrics_queues` and `list_queues` would be compiled, and both have run without that since week 7 |
+| 2026-12-29 | Build sandbox | W8.3: `JobByIdTest` with the old statements | red, all five, and it names `jobs_lease_idx` and `jobs_dead_idx` |
+| 2026-12-29 | Build sandbox | W8.3: `./mvnw verify` in a clean folder with an empty Maven cache | 831 tests green (627 in the core, 204 in the app) in 6 min 43 s |
 
 ## This step
 
-Done:      The benchmark also shows what one open transaction does to the queue, with and without PostgreSQL's limit, and the first minutes of a table that has suddenly grown.
+Done:      Completions, failures, heartbeats, releases and replays find their job through the primary key, whatever PostgreSQL thinks of the other indexes.
 Next:      the rest of week 8: the benchmark and `scripts/chaos.sh` on my laptop. Then README, DECISIONS, SCALING and the clip, and `v1.0`.
 Blocked:   Nothing.
 Not run yet: the benchmark on my laptop, and CI with week 8.
