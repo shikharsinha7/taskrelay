@@ -38,7 +38,7 @@ class MigrationTest {
     void everyMigrationIsAppliedAndNothingIsPending() {
         var info = database.flyway().info();
 
-        assertThat(info.applied()).extracting(migration -> migration.getVersion().getVersion()).containsExactly("1", "3", "5", "6"); // 2, 4 and 7 are the app's
+        assertThat(info.applied()).extracting(migration -> migration.getVersion().getVersion()).containsExactly("1", "3", "5", "6", "8"); // 2, 4 and 7 are the app's
         assertThat(info.applied()).noneMatch(migration -> migration.getState().isFailed());
         assertThat(info.pending()).isEmpty();
     }
@@ -61,6 +61,13 @@ class MigrationTest {
             assertThat(strings(there, "SELECT outcome || ' ' || (skipped_to IS NOT DISTINCT FROM scheduled_for) || ' ' || coalesce(skipped_count, 0)"
                     + " FROM schedule_runs ORDER BY scheduled_for")).containsExactly("SKIPPED_MISSED true 1", "ENQUEUED false 0");
         }
+    }
+
+    /** The default waits until a fifth of the table is dead rows. With a week of finished jobs in it, each claim is several times as slow by then. */
+    @Test
+    void theJobsTableIsVacuumedByDeadRowsAndNotByItsSize() throws SQLException {
+        assertThat(strings("SELECT unnest(reloptions) FROM pg_class WHERE relname = 'jobs'")).containsExactlyInAnyOrder("fillfactor=90",
+                "autovacuum_vacuum_scale_factor=0", "autovacuum_vacuum_threshold=20000", "vacuum_index_cleanup=on");
     }
 
     @Test

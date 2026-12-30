@@ -37,11 +37,15 @@ services:
     # client_connection_check_interval: a session whose client is gone, because its worker was killed or has closed the connection, ends
     # within 5 s, even in the middle of a statement. By default PostgreSQL doesn't look, and the session keeps its row locks until the
     # statement is over. The same job, at its next attempt, would wait for them.
+    # autovacuum_naptime: how often autovacuum looks whether there is something to do; the default is a minute. Until it comes, each claim walks
+    # past all jobs that were claimed since the last time, and a plan that was made while a table was tiny stays in use. If you run the queue on a
+    # PostgreSQL of your own, all three belong there too.
     command: >
       postgres -c shared_buffers=256MB -c max_connections=200
       -c log_lock_waits=on -c log_min_duration_statement=200
       -c idle_in_transaction_session_timeout=60000
       -c client_connection_check_interval=5000
+      -c autovacuum_naptime=10s
     ports: ["127.0.0.1:5432:5432"]      # this machine only: the password is in this file
     volumes: ["pgdata:/var/lib/postgresql/data"]
     healthcheck:

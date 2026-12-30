@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W8.3 (completions by the primary key)   Last updated: 2026-12-29
+Project: TaskRelay   Step: W8.4 (vacuum by dead rows)   Last updated: 2026-12-29
 
 ## Checkpoint gates
 
@@ -61,6 +61,7 @@ Project: TaskRelay   Step: W8.3 (completions by the primary key)   Last updated:
 | W8.1 | `perf: one-command benchmark for scaling, claim style and recovery` | done |
 | W8.2 | `perf: bloat experiment with and without a held-open transaction` | done |
 | W8.3 | `perf(worker): completions and heartbeats find their job by its id` (not in the plan) | done |
+| W8.4 | `perf(vacuum): clean the claim's index after 20,000 dead rows, however large the table is` (not in the plan) | done |
 | W8 | the benchmark on my laptop, README, DECISIONS and SCALING, the clip; tag `v1.0` | next |
 
 ## Checks run
@@ -309,10 +310,15 @@ Project: TaskRelay   Step: W8.3 (completions by the primary key)   Last updated:
 | 2026-12-29 | Build sandbox | W8.3: the plans of all 49 statements with 4 million jobs, analyzed and not | five looked in the wrong index: `complete`, `fail`, `heartbeat`, `release_lease` and `replay_dead`. Only `metrics_queues` and `list_queues` would be compiled, and both have run without that since week 7 |
 | 2026-12-29 | Build sandbox | W8.3: `JobByIdTest` with the old statements | red, all five, and it names `jobs_lease_idx` and `jobs_dead_idx` |
 | 2026-12-29 | Build sandbox | W8.3: `./mvnw verify` in a clean folder with an empty Maven cache | 831 tests green (627 in the core, 204 in the app) in 6 min 43 s |
+| 2026-12-29 | Build sandbox | W8.4: four workers at full speed for 150 s beside 2 million finished jobs | with PostgreSQL's defaults 1,820 jobs/s and 0.82 ms of its CPU time per job, and a claim read 3,162 pages in the end. With a vacuum after 50,000 dead rows 2,212, with that and a look every 10 s 2,466, and with 20,000 dead rows 2,635 jobs/s and 0.50 ms |
+| 2026-12-29 | Build sandbox | W8.4: the same beside 6 million | four of eight vacuums left the indexes alone, because less than 2 % of the pages had dead rows, and a claim read up to 1,292 pages. With `vacuum_index_cleanup = on` 548 at most |
+| 2026-12-29 | Build sandbox | W8.4: a table with 60 jobs, workers that poll it, then 200,000 jobs at once | before: the look for keyed jobs took 10 to 14 ms, and it did 650 to 1,300 jobs/s for 40 s until autovacuum came. After: 490 for the first 6 s, then 1,900, and 3,100 after 24 s |
+| 2026-12-29 | Build sandbox | W8.4: the new tests without each of the three settings of V8 | red each time, and without `vacuum_index_cleanup` vacuum itself says that it left the indexes alone |
+| 2026-12-29 | Build sandbox | W8.4: `./mvnw verify` in a clean folder with an empty Maven cache | 833 tests green (629 in the core, 204 in the app) in 6 min 24 s |
 
 ## This step
 
-Done:      Completions, failures, heartbeats, releases and replays find their job through the primary key, whatever PostgreSQL thinks of the other indexes.
+Done:      The claim stays fast beside a week of finished jobs, because `jobs` is vacuumed after 20,000 dead rows and always with its indexes.
 Next:      the rest of week 8: the benchmark and `scripts/chaos.sh` on my laptop. Then README, DECISIONS, SCALING and the clip, and `v1.0`.
 Blocked:   Nothing.
 Not run yet: the benchmark on my laptop, and CI with week 8.

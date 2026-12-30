@@ -11,6 +11,8 @@ import io.github.shikharsinha7.taskrelay.support.TestDatabase;
 import io.github.shikharsinha7.taskrelay.support.TestQueue;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.SQLWarning;
+import java.sql.Statement;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.AutoClose;
@@ -77,6 +79,27 @@ class ClaimCostTest {
                 assertThat(plans.number("custom_plans")).isEqualTo(5);
                 assertThat(plans.number("generic_plans")).isGreaterThanOrEqualTo(10);
             }
+        }
+    }
+
+    /**
+     * Every claim walks past the index entries of the jobs that were claimed since the last vacuum. When fewer than 2 % of a table's pages have dead
+     * rows, vacuum usually leaves the indexes alone, and in a table that keeps its finished jobs for a week that's nearly always so. V8 says otherwise.
+     */
+    @Test
+    void vacuumCleansTheIndexAlsoWhenHardlyAnyPageHasDeadRows() throws SQLException {
+        insert(40_000, "0, now(), NULL");
+        queue.execute("UPDATE jobs SET status = 'cancelled', finished_at = now() WHERE queue = ? AND id IN (SELECT id FROM jobs WHERE queue = ? ORDER BY id LIMIT 100)",
+                queue.name(), queue.name());
+
+        try (Connection connection = queue.connect(); Statement statement = connection.createStatement()) {
+            statement.execute("VACUUM (VERBOSE) jobs");
+
+            StringBuilder said = new StringBuilder();
+            for (SQLWarning line = statement.getWarnings(); line != null; line = line.getNextWarning()) {
+                said.append(line.getMessage()).append('\n');
+            }
+            assertThat(said).contains("index scan needed").doesNotContain("bypassed");
         }
     }
 

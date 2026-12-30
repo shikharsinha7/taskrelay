@@ -97,6 +97,8 @@ A worker never sleeps through a backoff.
   the function `jobs_in_use`, which knows the jobs that other tables need. Why both are needed is under "Purge" in
   section 7.
 - `V7__when_the_effects_happened.sql` in the app (W7.2): the view `effects` shows `applied_at` too, for the same reason.
+- `V8__vacuum_by_dead_rows.sql` in the core (W8.4): `jobs` is vacuumed after 20,000 dead rows, however large it is, and
+  always with its indexes. The numbers are in section 7, "The front of the claim's index".
 - A migration that has been committed is never edited. Changes go into a new file.
 
 **Two modules.** `taskrelay-core` is the queue: plain JDBC and SLF4J, no Spring, so any Java program can embed it. The
@@ -166,7 +168,7 @@ plan; the rest came up while writing this document.
 | T-F-12 | A job that kills the JVM every time | Every attempt was counted at claim; it ends `dead` with "lease expired" | `taskrelay_dead_total` |
 | T-F-13 | A job that throws the same error every time | Retried to `max_attempts` (about 7.7 h at the defaults, computed). A bad request should throw `PermanentFailure` and go straight to `dead` | `taskrelay_dead_total`, `last_error` |
 | T-F-14 | Huge payload | `413 PAYLOAD_TOO_LARGE` above 64 KiB | – |
-| T-F-15 | Dead row versions pile up and slow the claim | Purge, per-table autovacuum settings, `fillfactor` | `taskrelay_claim_duration_seconds`, `taskrelay_table_dead_rows` |
+| T-F-15 | Dead row versions pile up and slow the claim | The purge, a vacuum after every 20,000 dead rows and always with the indexes (V8), `fillfactor` | `taskrelay_claim_duration_seconds`, `taskrelay_table_dead_rows` |
 | T-F-16 | A forgotten open transaction stops vacuum from cleaning anything | `idle_in_transaction_session_timeout` ends it | `taskrelay_oldest_transaction_age_seconds` |
 | T-F-17 | Connection pool too small: heartbeats wait and healthy jobs are reaped | Pool size = handler threads + 6 | `hikaricp_connections_pending`; `taskrelay_leases_expired_total` without crashes |
 | T-F-18 | PgBouncer in transaction mode | Works by design: no session locks, no `LISTEN`. Not tested | – |
@@ -764,6 +766,43 @@ or a flag for delayed jobs, which somebody has to clear when their time comes (o
 thing that can be late); and reading the priorities from 10 to -10 without looking which exist (a job outside that range
 would never run, and nobody would know).
 
+**The front of the claim's index.** Claimed jobs leave the index in their order, and that's the order in which claims
+read it. So what every claim meets first are the entries of the jobs that were claimed since the last vacuum. PostgreSQL
+marks them as dead, and the next claims don't look at their rows any more, but the pages are still there and have to be
+walked past, about 200 entries on each. Only vacuum takes them out.
+
+By default autovacuum looks once a minute and does something when a fifth of the table is dead rows. For a table that
+keeps its finished jobs for a week that's far too late. In the build sandbox, with 2 million finished jobs and four
+workers that do nothing else for 150 s:
+
+| | Jobs/s | PostgreSQL's CPU time per job |
+|---|---|---|
+| The defaults | 1,820, and still sinking: a claim read 3,162 pages in the end | 0.82 ms |
+| It looks every 10 s | 2,061 | 0.73 ms |
+| It comes after 50,000 dead rows | 2,212 | 0.61 ms |
+| Both | 2,466 | 0.55 ms |
+| Both, and after 20,000 dead rows | 2,635 | 0.50 ms |
+
+So V8 sets 20,000 for the table, and `docker-compose.yml` has `autovacuum_naptime=10s`, which PostgreSQL only knows for
+the whole server. The price is that each vacuum reads all indexes of the table. It takes its time over that, on purpose,
+and with six million finished jobs it was still worth it.
+
+*One more default was in the way.* When fewer than 2 % of a table's pages have dead rows, vacuum leaves the indexes
+alone. With six million finished jobs, every second vacuum did that, and the claims went on getting slower, up to 1,292
+pages. `vacuum_index_cleanup = on` ends that: 548 at most.
+
+**A plan that was made while the table was small.** PostgreSQL keeps the plan of a statement until the table is analyzed
+again, and for a table with a handful of rows the best plan is to read all of it. The case that hurts: a queue with 60
+jobs, workers that have been polling it, and then 200,000 jobs at once. It wasn't `claim_batch` that suffered but the
+look for keyed jobs, which every worker makes although there are none: 10 to 14 ms each instead of 0.03, and less than
+half of the rate for 40 s, until autovacuum came by. With a look every 10 s it's over within 10 s. A program that
+notices by itself that its plans are old would be a second autovacuum, so there is none. Whoever runs the queue on a
+PostgreSQL of their own should set `autovacuum_naptime` there, or run `ANALYZE jobs` after a big load.
+
+*Compiled plans.* With large tables PostgreSQL may compile a plan before it runs it, which takes longer than most of
+these statements. All 49 statements were looked at with 4 million jobs, analyzed and not: only `metrics_queues` and
+`list_queues` get there, and both have run without it since week 7.
+
 **A transaction that stays open** (T-F-16). The most dangerous thing for a queue in PostgreSQL is a session that
 somebody has forgotten, with a transaction open. It's enough if it has written one row in any table, or read one in
 REPEATABLE READ. (In READ COMMITTED, one that has only read and does nothing now is harmless.) Vacuum may not remove any
@@ -1221,12 +1260,6 @@ and long everywhere else, so a slow machine can't expire one by accident.
 
 ## 9. Open questions
 
-- **A plan that was made while the table was small.** PostgreSQL keeps the plan of a claim until the table is analyzed
-  again, and for a table with a handful of rows the best plan is to read all of it. If 100,000 jobs arrive then, each
-  claim reads them all, 7 to 50 ms in the build sandbox, until autovacuum has analyzed the table, which takes a minute
-  at most with its defaults. It was like that before the claim was changed in week 5 too. A table that keeps its
-  finished jobs for a week isn't small, so this is about the first minutes of a new installation. Week 8 looks at it
-  together with autovacuum's settings.
 - **How often to heartbeat.** A third of the lease allows two failures in a row. Every heartbeat is a write to an
   indexed column. In the build sandbox one costs 0.2 ms of CPU time in PostgreSQL and 400 bytes of WAL, and
   `scripts/bench.sh` measures it anywhere. With the default lease of 30 s, a thousand running jobs send a hundred a

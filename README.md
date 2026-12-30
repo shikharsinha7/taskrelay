@@ -218,7 +218,9 @@ Needs JDK 25 and a running Docker daemon: the tests start a real PostgreSQL 16 w
 
 ## Modules
 
-- `taskrelay-core`: the queue. Plain JDBC, no Spring, so any Java program can embed it.
+- `taskrelay-core`: the queue. Plain JDBC, no Spring, so any Java program can embed it. On a PostgreSQL of your own, set
+  what [docker-compose.yml](docker-compose.yml) sets and explains there: `autovacuum_naptime`,
+  `idle_in_transaction_session_timeout` and `client_connection_check_interval`.
 - `taskrelay-app`: Spring Boot around the core, with the REST API, configuration, metrics and demo handlers.
 
 ## Stack
