@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W8.5 (PostgreSQL's memory)   Last updated: 2026-12-29
+Project: TaskRelay   Step: W8.6 (the dashboard in a small window)   Last updated: 2026-12-29
 
 ## Checkpoint gates
 
@@ -63,6 +63,7 @@ Project: TaskRelay   Step: W8.5 (PostgreSQL's memory)   Last updated: 2026-12-29
 | W8.3 | `perf(worker): completions and heartbeats find their job by its id` (not in the plan) | done |
 | W8.4 | `perf(vacuum): clean the claim's index after 20,000 dead rows, however large the table is` (not in the plan) | done |
 | W8.5 | `fix(compose): enough memory for PostgreSQL with a large table` (not in the plan) | done |
+| W8.6 | `fix(obs): panel titles that fit a small window` (not in the plan) | done |
 | W8 | the benchmark on my laptop, README, DECISIONS and SCALING, the clip; tag `v1.0` | next |
 
 ## Checks run
@@ -319,11 +320,15 @@ Project: TaskRelay   Step: W8.5 (PostgreSQL's memory)   Last updated: 2026-12-29
 | 2026-12-29 | Build sandbox | W8.5: PostgreSQL with 512 MB, four workers and 6 million jobs | at the end of a run it was gone for some seconds. The kernel had killed one of its processes (`CONSTRAINT_MEMCG` in `dmesg`), and then all sessions end |
 | 2026-12-29 | Build sandbox | W8.5: `VACUUM jobs` by hand with 4 million jobs and Docker's 64 MB of shared memory | "could not resize shared memory segment". `verify.sql` got by, 13 s with 64 MB and with 256 |
 | 2026-12-29 | Build sandbox | W8.5: `./mvnw verify` in a clean folder with an empty Maven cache | 833 tests green in 6 min 24 s |
+| 2026-12-29 | Build sandbox | W8.6: the dashboard at 1280 pixels with the menu open, before and after | "Olde...", "Wor..." and "Sch..." as on my laptop, and nine of the graphs' titles cut off as well; now all of them fit |
+| 2026-12-29 | Build sandbox | W8.6: mutants of week 8 | 26 of 31 caught. The five others change nothing: four leave out the status beside the token, which a CHECK ties to it, and one looks for the text of the plain claim in the keyed one. Three survived at first: the report could have forgotten lost jobs or violations, because the test had both at once, and a percentile that is one too low went unnoticed |
+| 2026-12-29 | Build sandbox | W8.6: `scripts/chaos.sh` with its defaults, 100,000 jobs | clean: 20 kills hit 89 running jobs, 100,000 effects for 100,000 jobs, 156 attempts `lease_expired`, thirteen queries without a violation, 287 s |
+| 2026-12-29 | Build sandbox | W8.6: `./mvnw verify` in a clean folder with an empty Maven cache | 833 tests green in 6 min 44 s |
 
 ## This step
 
-Done:      PostgreSQL in Compose has enough memory for several workers and a large table.
-Next:      the rest of week 8: the benchmark and `scripts/chaos.sh` on my laptop. Then README, DECISIONS, SCALING and the clip, and `v1.0`.
+Done:      The benchmark, what it has found in the product (three changes), and a dashboard whose titles fit.
+Next:      the benchmark and `scripts/chaos.sh` on my laptop. Then README, DECISIONS, SCALING and the clip, and `v1.0`.
 Blocked:   Nothing.
 Not run yet: the benchmark on my laptop, and CI with week 8.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,

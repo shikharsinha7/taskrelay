@@ -25,7 +25,7 @@
     {
       "id": 1,
       "type": "stat",
-      "title": "Oldest ready job",
+      "title": "",
       "description": "How long the job that could have run first has been waiting. If you alert on one number, take this one: whatever goes wrong, sooner or later jobs wait. 0 for a paused queue.",
       "datasource": {
         "type": "prometheus",
@@ -98,7 +98,7 @@
         "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
-        "textMode": "value",
+        "textMode": "value_and_name",
         "wideLayout": true,
         "reduceOptions": {
           "calcs": [
@@ -112,7 +112,7 @@
     {
       "id": 2,
       "type": "stat",
-      "title": "Jobs waiting",
+      "title": "",
       "description": "Ready, delayed, or between two attempts, in all queues.",
       "datasource": {
         "type": "prometheus",
@@ -177,7 +177,7 @@
         "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
-        "textMode": "value",
+        "textMode": "value_and_name",
         "wideLayout": true,
         "reduceOptions": {
           "calcs": [
@@ -191,7 +191,7 @@
     {
       "id": 3,
       "type": "stat",
-      "title": "Workers",
+      "title": "",
       "description": "Workers that take jobs. Each says every ten seconds that it is there. One that was killed can't say goodbye, and counts for up to half a minute more.",
       "datasource": {
         "type": "prometheus",
@@ -256,7 +256,7 @@
         "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
-        "textMode": "value",
+        "textMode": "value_and_name",
         "wideLayout": true,
         "reduceOptions": {
           "calcs": [
@@ -270,7 +270,7 @@
     {
       "id": 4,
       "type": "stat",
-      "title": "Dead jobs",
+      "title": "",
       "description": "Out of attempts, or failed for good. They stay until somebody replays them.",
       "datasource": {
         "type": "prometheus",
@@ -339,7 +339,7 @@
         "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
-        "textMode": "value",
+        "textMode": "value_and_name",
         "wideLayout": true,
         "reduceOptions": {
           "calcs": [
@@ -353,7 +353,7 @@
     {
       "id": 5,
       "type": "stat",
-      "title": "Lost slots",
+      "title": "",
       "description": "Slots whose handler was told to stop and goes on. They come back when it ends by itself, or when the worker is restarted.",
       "datasource": {
         "type": "prometheus",
@@ -422,7 +422,7 @@
         "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
-        "textMode": "value",
+        "textMode": "value_and_name",
         "wideLayout": true,
         "reduceOptions": {
           "calcs": [
@@ -436,7 +436,7 @@
     {
       "id": 6,
       "type": "stat",
-      "title": "Schedules behind",
+      "title": "",
       "description": "Cron schedules that have been due for more than half a minute.",
       "datasource": {
         "type": "prometheus",
@@ -505,7 +505,7 @@
         "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
-        "textMode": "value",
+        "textMode": "value_and_name",
         "wideLayout": true,
         "reduceOptions": {
           "calcs": [
@@ -532,7 +532,7 @@
     {
       "id": 8,
       "type": "timeseries",
-      "title": "How long the oldest ready job has been waiting",
+      "title": "Age of the oldest job",
       "description": "It grows if no worker is left, if all are stuck or too slow, or if somebody has enqueued very many jobs. A gap means that the database could not be asked.",
       "datasource": {
         "type": "prometheus",
@@ -758,7 +758,7 @@
     {
       "id": 10,
       "type": "timeseries",
-      "title": "Attempts that ended, per second",
+      "title": "Attempts per second",
       "description": "In all workers. A failed one is tried again, unless its job is dead. A released one was given back, because its worker was closing or did not know the type.",
       "datasource": {
         "type": "prometheus",
@@ -1030,7 +1030,7 @@
     {
       "id": 12,
       "type": "timeseries",
-      "title": "How long a job waits for a worker",
+      "title": "Wait for a worker",
       "description": "From the moment it was ready until its claim, by the database's clock. Without claims there is nothing to show.",
       "datasource": {
         "type": "prometheus",
@@ -1285,7 +1285,7 @@
     {
       "id": 15,
       "type": "timeseries",
-      "title": "Workers, seen from two sides",
+      "title": "Workers from two sides",
       "description": "A killed worker is gone from the first line within seconds. The second one needs half a minute, because nobody says goodbye for it.",
       "datasource": {
         "type": "prometheus",
@@ -1407,7 +1407,7 @@
     {
       "id": 16,
       "type": "timeseries",
-      "title": "Jobs taken back from a worker, per minute",
+      "title": "Taken back per minute",
       "description": "Its worker was killed, frozen or cut off, or its handler did not stop at its limit. The second line should be back at 0 after some seconds, or no reaper is running.",
       "datasource": {
         "type": "prometheus",
@@ -1528,7 +1528,7 @@
     {
       "id": 17,
       "type": "timeseries",
-      "title": "Writes that came too late, in the last 5 minutes",
+      "title": "Late writes, last 5 min",
       "description": "A worker was frozen, woke up, and wanted to go on with a job that was no longer its own. The database refused. Each of these is a mistake that did not happen. It looks back 5 minutes, because nobody can ask a frozen worker.",
       "datasource": {
         "type": "prometheus",
@@ -1668,8 +1668,8 @@
     {
       "id": 18,
       "type": "timeseries",
-      "title": "Other trouble, per minute",
-      "description": "Heartbeats fail when the database is slow or away. Handlers run over their limit when they hang.",
+      "title": "Other trouble",
+      "description": "Per minute. Heartbeats fail when the database is slow or away. Handlers run over their limit when they hang.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1841,7 +1841,7 @@
     {
       "id": 19,
       "type": "timeseries",
-      "title": "The job that has been running for the longest time",
+      "title": "Longest running job",
       "description": "Higher than any job should take? Then a handler hangs that has no limit.",
       "datasource": {
         "type": "prometheus",
@@ -2080,7 +2080,7 @@
     {
       "id": 22,
       "type": "timeseries",
-      "title": "Runs of cron schedules, per minute",
+      "title": "Cron runs per minute",
       "description": "A skipped one stands for all due times that one outage has left out.",
       "datasource": {
         "type": "prometheus",
@@ -2190,7 +2190,7 @@
     {
       "id": 23,
       "type": "timeseries",
-      "title": "Old rows deleted, per minute",
+      "title": "Rows purged per minute",
       "description": "Finished jobs after seven days, runs of schedules too, and workers that are gone after one day. Once every ten minutes, so mostly 0.",
       "datasource": {
         "type": "prometheus",
@@ -2315,7 +2315,7 @@
     {
       "id": 24,
       "type": "timeseries",
-      "title": "Old jobs that can't be deleted",
+      "title": "Old jobs that must stay",
       "description": "Another table refers to them, or the database refuses. The log says which table.",
       "datasource": {
         "type": "prometheus",
@@ -2438,7 +2438,7 @@
     {
       "id": 26,
       "type": "timeseries",
-      "title": "How long a claim takes",
+      "title": "Claim time",
       "description": "One look for jobs, whether there were any or not. A bloated table or a bad plan shows here first.",
       "datasource": {
         "type": "prometheus",
@@ -2684,8 +2684,8 @@
     {
       "id": 28,
       "type": "timeseries",
-      "title": "Size, with indexes",
-      "description": "What the three tables that grow take on disk.",
+      "title": "Table size",
+      "description": "What the three tables that grow take on disk, with their indexes.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -2808,7 +2808,7 @@
     {
       "id": 29,
       "type": "timeseries",
-      "title": "The oldest open transaction",
+      "title": "Oldest open tx",
       "description": "As long as it is open, vacuum can't clean up, and every claim gets slower. In Compose PostgreSQL ends one that does nothing after 60 s.",
       "datasource": {
         "type": "prometheus",

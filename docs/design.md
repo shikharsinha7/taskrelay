@@ -1040,6 +1040,9 @@ open on this machine only.
 
 - *All of it comes from files:* the data source, the dashboard, and whom Prometheus asks. Nobody can log in, and there's
   no admin with a well-known password.
+- *The names fit a window of 1280 pixels with Grafana's menu open* (W8.6). That's what is left of a laptop's screen when
+  Windows makes everything larger. A small tile has 45 pixels for its title then, so there the name stands in the tile
+  itself, where it scales with the number.
 - *Workers are found by DNS.* Compose's DNS has an address for each container of a service. Prometheus asks it every 5
   s, so a killed worker is forgotten and a new one is found.
 - *What each process counts is added up, first the rate and then the sum.* `rate` knows what a new beginning at zero is,
