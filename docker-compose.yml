@@ -53,7 +53,10 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
-    mem_limit: 512m
+    # 256 MB are shared, and each of the 11 connections of a worker takes a few more. With 512 MB, four workers and a table of 6 million jobs the
+    # kernel once killed one of PostgreSQL's processes, and then all of it starts again.
+    mem_limit: 1g
+    shm_size: 256m                        # with Docker's 64 MB, a VACUUM by hand on a large table ends with "could not resize shared memory segment"
     cpus: 2.0
 
   api:

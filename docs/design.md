@@ -821,6 +821,13 @@ Two things about that curve would be puzzling without an explanation:
   PostgreSQL ends the session. The benchmark shows all three: nobody holds a transaction, somebody does and has switched
   the limit off for the session, and somebody does and runs into it.
 
+**PostgreSQL's memory.** `docker-compose.yml` gave its container 512 MB, and that was too little once (W8.5): four
+workers with 11 connections each, a table of six million jobs, and the kernel killed one of PostgreSQL's processes.
+PostgreSQL then ends all sessions and starts again. The queue survives that, as it survives everything, but nobody
+should have to rely on it. It's 1 GB now. Docker's 64 MB of shared memory were too few as well: a `VACUUM jobs` by hand
+cleans several large indexes at once and ended with "could not resize shared memory segment". It's 256 MB now.
+Autovacuum never does that, and `verify.sql` got by, also with four million jobs.
+
 **Keyed claims.** `claim_keyed` takes one job whose key has nothing running. Two workers can still pick two jobs of one
 key at the same moment; the unique index refuses the second with SQLSTATE `23505`, and that worker tries again, three
 times at most before it leaves the keyed jobs to the others until its next poll. That happens all the

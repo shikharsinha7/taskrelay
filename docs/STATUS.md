@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W8.4 (vacuum by dead rows)   Last updated: 2026-12-29
+Project: TaskRelay   Step: W8.5 (PostgreSQL's memory)   Last updated: 2026-12-29
 
 ## Checkpoint gates
 
@@ -62,6 +62,7 @@ Project: TaskRelay   Step: W8.4 (vacuum by dead rows)   Last updated: 2026-12-29
 | W8.2 | `perf: bloat experiment with and without a held-open transaction` | done |
 | W8.3 | `perf(worker): completions and heartbeats find their job by its id` (not in the plan) | done |
 | W8.4 | `perf(vacuum): clean the claim's index after 20,000 dead rows, however large the table is` (not in the plan) | done |
+| W8.5 | `fix(compose): enough memory for PostgreSQL with a large table` (not in the plan) | done |
 | W8 | the benchmark on my laptop, README, DECISIONS and SCALING, the clip; tag `v1.0` | next |
 
 ## Checks run
@@ -315,10 +316,13 @@ Project: TaskRelay   Step: W8.4 (vacuum by dead rows)   Last updated: 2026-12-29
 | 2026-12-29 | Build sandbox | W8.4: a table with 60 jobs, workers that poll it, then 200,000 jobs at once | before: the look for keyed jobs took 10 to 14 ms, and it did 650 to 1,300 jobs/s for 40 s until autovacuum came. After: 490 for the first 6 s, then 1,900, and 3,100 after 24 s |
 | 2026-12-29 | Build sandbox | W8.4: the new tests without each of the three settings of V8 | red each time, and without `vacuum_index_cleanup` vacuum itself says that it left the indexes alone |
 | 2026-12-29 | Build sandbox | W8.4: `./mvnw verify` in a clean folder with an empty Maven cache | 833 tests green (629 in the core, 204 in the app) in 6 min 24 s |
+| 2026-12-29 | Build sandbox | W8.5: PostgreSQL with 512 MB, four workers and 6 million jobs | at the end of a run it was gone for some seconds. The kernel had killed one of its processes (`CONSTRAINT_MEMCG` in `dmesg`), and then all sessions end |
+| 2026-12-29 | Build sandbox | W8.5: `VACUUM jobs` by hand with 4 million jobs and Docker's 64 MB of shared memory | "could not resize shared memory segment". `verify.sql` got by, 13 s with 64 MB and with 256 |
+| 2026-12-29 | Build sandbox | W8.5: `./mvnw verify` in a clean folder with an empty Maven cache | 833 tests green in 6 min 24 s |
 
 ## This step
 
-Done:      The claim stays fast beside a week of finished jobs, because `jobs` is vacuumed after 20,000 dead rows and always with its indexes.
+Done:      PostgreSQL in Compose has enough memory for several workers and a large table.
 Next:      the rest of week 8: the benchmark and `scripts/chaos.sh` on my laptop. Then README, DECISIONS, SCALING and the clip, and `v1.0`.
 Blocked:   Nothing.
 Not run yet: the benchmark on my laptop, and CI with week 8.
