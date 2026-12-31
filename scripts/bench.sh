@@ -325,7 +325,6 @@ all_arrived() {
 # With STEP, all that matters over time as well, step by step. With PREFIX, that's in front of each name.
 measure() { # <seconds>
   local before="$SCRATCH/before" after="$SCRATCH/after" stop
-  sql "SELECT pg_stat_statements_reset(), pg_stat_reset_shared('wal')" >/dev/null
   # Four looks a second at what the sessions that aren't idle wait for
   stop=$(($1 * 4))
   again_and_again "SELECT coalesce(wait_event_type || ':' || wait_event, 'running'), count(*) FROM pg_stat_activity
@@ -336,9 +335,17 @@ measure() { # <seconds>
         autovacuum_count FROM pg_stat_user_tables WHERE relname = 'jobs'" "i=$STEP c=$(($1 / STEP))" >"$SCRATCH/table" &
     table=$!
   fi
-  use_of_cpu "$before"; from=$(sql "SELECT extract(epoch FROM clock_timestamp())")
+  use_of_cpu "$before"
+  # PostgreSQL's statistics begin and end together with the window, or everything "per job" would be too high
+  from=$(sql "SELECT pg_stat_statements_reset(), pg_stat_reset_shared('wal'), extract(epoch FROM clock_timestamp())"); from=${from##* }
   sleep "$1"
-  use_of_cpu "$after"; to=$(sql "SELECT extract(epoch FROM clock_timestamp())")
+  use_of_cpu "$after"
+  sql "SELECT 'to|' || extract(epoch FROM clock_timestamp());
+       SELECT 'db:' || name || ':calls|' || calls, 'db:' || name || ':ms|' || round((ms / calls)::numeric, 3), 'db:' || name || ':total_ms|' || round(ms::numeric), 'db:' || name || ':pages|' || pages / calls
+       FROM (SELECT substring(query FROM '/\* (\w+) \*/') AS name, sum(calls) AS calls, sum(total_exec_time) AS ms, sum(shared_blks_hit + shared_blks_read)::bigint AS pages
+             FROM pg_stat_statements GROUP BY 1) AS s WHERE name IS NOT NULL AND ms >= 1;
+       SELECT 'wal_bytes|' || wal_bytes, 'wal_syncs|' || wal_sync, 'wal_sync_ms|' || round(wal_sync_time::numeric) FROM pg_stat_wal" | tr ' ' '\n' >"$SCRATCH/statistics"
+  to=$(sed -n 's/^to|//p' "$SCRATCH/statistics")
   seconds=$(calc "$to - $from")
   wait $looks $table || true
   # A laptop that went to sleep, or a machine so busy that nothing can be measured on it
@@ -353,10 +360,7 @@ measure() { # <seconds>
     END { for (name in used) printf "%scpu_%s|%.4f\n", p, name, used[name] / s; printf "%sthrottled_postgres|%.2f\n", p, held["postgres"] / s }' >>"$RESULT"
   # Each look is an average over the whole time, also over the looks that saw nobody
   awk -F'|' -v n="$stop" -v p="${PREFIX:-}" 'NF == 2 { s[$1] += $2 } END { for (w in s) if (s[w] / n >= 0.005) printf "%swait:%s|%.2f\n", p, w, s[w] / n }' "$SCRATCH/waits" >>"$RESULT"
-  sql "SELECT 'db:' || name || ':calls|' || calls, 'db:' || name || ':ms|' || round((ms / calls)::numeric, 3), 'db:' || name || ':total_ms|' || round(ms::numeric), 'db:' || name || ':pages|' || pages / calls
-       FROM (SELECT substring(query FROM '/\* (\w+) \*/') AS name, sum(calls) AS calls, sum(total_exec_time) AS ms, sum(shared_blks_hit + shared_blks_read)::bigint AS pages
-             FROM pg_stat_statements GROUP BY 1) AS s WHERE name IS NOT NULL AND ms >= 1" | tr ' ' '\n' | sed "s/^/${PREFIX:-}/" >>"$RESULT"
-  sql "SELECT 'wal_bytes|' || wal_bytes, 'wal_syncs|' || wal_sync, 'wal_sync_ms|' || round(wal_sync_time::numeric) FROM pg_stat_wal" | tr ' ' '\n' | sed "s/^/${PREFIX:-}/" >>"$RESULT"
+  sed "/^to|/d;s/^/${PREFIX:-}/" "$SCRATCH/statistics" >>"$RESULT"
   WINDOWS+=("${PREFIX:-}|$from|$to|${STEP:-}|$(calc "$from + $1" 6)")
   if [[ -n ${STEP:-} ]]; then
     sql "SELECT s || '|jobs_per_s|' || round((count(j.id) / $STEP.0), 1) FROM generate_series(0, $1 - 1, $STEP) AS s
@@ -384,7 +388,7 @@ use_of_cpu() { # <file>
 
 # Nobody claims any more, and what is running may end. Then the questions that make a number worth something.
 finish() {
-  local found started succeeded effects different violations recordings
+  local found started ended succeeded failed effects different violations recordings
   sql "UPDATE queues SET paused = TRUE"
   local end=$((SECONDS + 60))
   until (($(sql "SELECT count(*) FROM jobs WHERE status = 'running'") == 0)); do
@@ -397,15 +401,19 @@ finish() {
   workers -a | xargs -r docker rm -f >/dev/null
 
   [[ -z $SABOTAGE ]] || sql "$SABOTAGE" >/dev/null
-  # Ids are given out one by one here, so the highest one is how many jobs there have ever been
-  read -r enqueued found left started succeeded < <(sql "SELECT (SELECT last_value FROM jobs_id_seq), count(*), count(*) FILTER (WHERE status = 'queued' AND attempts = 0),
-      count(*) FILTER (WHERE attempts > 0), count(*) FILTER (WHERE status = 'succeeded') FROM jobs")
+  # Ids are given out one by one here, so the highest one is how many jobs there have ever been. A job whose attempt has failed waits for the next one,
+  # behind all the others. So a job that is queued isn't lost, whether it was tried before or not. One that is gone is, or ended in another way than
+  # with success, or is running although nobody is there any more.
+  read -r enqueued found left started ended succeeded failed < <(sql "SELECT (SELECT last_value FROM jobs_id_seq), count(*), count(*) FILTER (WHERE status = 'queued' AND attempts = 0),
+      count(*) FILTER (WHERE attempts > 0), count(*) FILTER (WHERE status <> 'queued'), count(*) FILTER (WHERE status = 'succeeded'),
+      (SELECT count(*) FROM job_attempts WHERE outcome = 'failed') FROM jobs")
+  sql "SELECT count(*) || ' x ' || left(regexp_replace(error, '\s+', ' ', 'g'), 300) FROM job_attempts WHERE outcome = 'failed' GROUP BY error ORDER BY count(*) DESC LIMIT 50" >"$SCRATCH/failures"
   read -r effects different < <(sql "SELECT count(*), count(DISTINCT job_id) FROM effects")
-  # The jobs that nobody has claimed are no violation, there were just too many of them on purpose
   violations=$(docker exec -i "$POSTGRES" psql -U relay_owner -d taskrelay -XAt <scripts/verify.sql 2>"$SCRATCH/verify") || cannot_run "verify.sql: $(head -n 1 "$SCRATCH/verify")"
-  grep -vE '^(v_nothing_left_behind\|[0-9]+\|queued\|0\|.*)?$' <<<"$violations" | head -n 50 >"$SCRATCH/violations" || true
-  violations=$(grep -vcE '^(v_nothing_left_behind\|[0-9]+\|queued\|0\|.*)?$' <<<"$violations" || true)
-  put lost $((enqueued - found + started - succeeded))
+  grep -vE '^(v_nothing_left_behind\|[0-9]+\|queued\|.*)?$' <<<"$violations" | head -n 50 >"$SCRATCH/violations" || true
+  violations=$(grep -vcE '^(v_nothing_left_behind\|[0-9]+\|queued\|.*)?$' <<<"$violations" || true)
+  put lost $((enqueued - found + ended - succeeded))
+  put failed_attempts "$failed"
   put duplicate_effects $((effects - different))
   put violations "$violations"
   put jobs_checked "$started"
@@ -502,7 +510,7 @@ fi
 RESULT=$SCRATCH/result SERIES=$SCRATCH/series
 one_run() { # <function and its arguments>
   local pid
-  rm -f "$SCRATCH"/{void,errors,violations}
+  rm -f "$SCRATCH"/{void,errors,violations,failures}
   : >"$RESULT"; : >"$SERIES"
   (
     set -E
@@ -578,6 +586,7 @@ for ((i = 0; i < ${#todo[@]}; i++)); do
   # Moved in one step, so a run that was stopped halfway leaves nothing that looks like a result
   sort -o "$file.series.tmp" "$SERIES" -t'|' -k1,1n -k2,2; mv "$file.series.tmp" "$file.series"
   [[ ! -s $SCRATCH/violations ]] || cp "$SCRATCH/violations" "$file.violations"
+  [[ ! -s $SCRATCH/failures ]] || cp "$SCRATCH/failures" "$file.failures"
   cp "$RESULT" "$file.tmp"; mv "$file.tmp" "$file.csv"; rm -f "$file.void"
   say "    $(tools Report line "/results/runs/$name.$round.csv")"
 done

@@ -724,6 +724,12 @@ harmless: a claim is one statement and never waits for anything itself. The benc
 showed it, in the build sandbox 0.4 of about 8 active sessions on average, and `pg_blocking_pids` said whom they waited
 for.
 
+Without `SKIP LOCKED` it isn't harmless any more. Then a claim that holds such a lock waits for rows itself, behind
+other claims that wait too. With sixteen of them, a completion can be stuck behind the lot until it's cancelled after
+its 5 s. The job's work is rolled back and done again a little later. The benchmark's second image does that now and
+then. In the build sandbox, with sixteen claimers and every commit slowed down by 2 ms to be like a laptop's, one
+completion and 63 claims ended at that limit within 110 s.
+
 **A job is found by its id.** Obvious, but PostgreSQL did something else (W8.3). `complete`, `fail`, `heartbeat` and
 `release_lease` say `id = ? AND lease_token = ? AND status = 'running'`, and there is an index of all running jobs, for
 the reaper. When the table was analyzed, hardly any job was running, so reading that whole index looked exactly as cheap
@@ -1238,7 +1244,9 @@ and long everywhere else, so a slow machine can't expire one by accident.
 
     - *A result that is wrong isn't a result.* After every run: are all jobs still there, did each have its effect once,
       does `verify.sql` find anything? The answers stand in every row, added up and not as a median, and one that isn't zero
-      ends the script with exit code 1. `--sabotage` runs any SQL before these checks, to see them fail.
+      ends the script with exit code 1. `--sabotage` runs any SQL before these checks, to see them fail. A job whose
+      attempt has failed and that waits for the next one is not lost, though the first version said so (W8.7). Such
+      attempts are counted by themselves, and their errors are kept.
     - *Variants take turns.* A round has one run of everything, and three rounds go forwards, backwards and from the middle.
       The same code swings by 20 % within an hour on the build sandbox, and one variant after the other would turn that into
       a result. A cell is the median with the lowest and the highest.

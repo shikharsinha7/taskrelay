@@ -39,6 +39,11 @@ class Report {
         double wrong() {
             return get("lost") + get("duplicate_effects") + get("violations");
         }
+
+        /** Nothing is wrong with these, the queue is there for them. But no handler of the benchmark fails on purpose, so somebody should look. */
+        double failedAttempts() {
+            return numbers.getOrDefault("failed_attempts", 0.0);
+        }
     }
 
     private final Map<String, List<Run>> runs = new TreeMap<>();
@@ -107,7 +112,8 @@ class Report {
 
     private static String line(Run run) {
         String speed = run.numbers().containsKey("jobs_per_s") ? "%.0f jobs/s, ".formatted(run.get("jobs_per_s")) : "";
-        return speed + "%.0f lost, %.0f twice, %.0f violations%s".formatted(run.get("lost"), run.get("duplicate_effects"), run.get("violations"),
+        String failed = run.failedAttempts() > 0 ? ", %.0f failed attempts".formatted(run.failedAttempts()) : "";
+        return speed + "%.0f lost, %.0f twice, %.0f violations%s%s".formatted(run.get("lost"), run.get("duplicate_effects"), run.get("violations"), failed,
                 run.wrong() == 0 ? "" : "   <-- WRONG");
     }
 
@@ -129,6 +135,11 @@ class Report {
         whereTheTimeGoes();
         out.printf("%nIn all: %d runs, %,.0f jobs, %.0f lost, %.0f effects twice, %.0f violations.%n", all().size(), sum(all(), "jobs_checked"),
                 sum(all(), "lost"), sum(all(), "duplicate_effects"), sum(all(), "violations"));
+        String failed = all().stream().filter(run -> run.failedAttempts() > 0).map(run -> "%s, round %d: %.0f".formatted(run.name(), run.round(), run.failedAttempts()))
+                .collect(Collectors.joining("; "));
+        if (!failed.isEmpty()) {
+            out.println("Attempts that failed, so that their jobs were tried again or wait for that (`runs/*.failures` say why): " + failed + ".");
+        }
     }
 
     private void scaling() {
@@ -137,7 +148,8 @@ class Report {
         }
         title("More workers", "Each job inserts one row, then sleeps for so long in the same transaction, and commits. At 0 ms it still inserts and commits. A process has one"
                 + " thread that claims. CPUs: how many were busy on average; PostgreSQL may use 2. WAL fsync: how much of the time PostgreSQL was waiting for the disk to confirm"
-                + " a write of its log. There is one log, so 100 % is the end.");
+                + " a write of its log. There is one log, so near 100 % only more jobs per write"
+                + " help.");
         table("Sleep", "Processes x threads", "Could do at most", "Jobs/s", "PostgreSQL CPUs", "Workers' CPUs", "The machine's CPUs", "WAL fsync busy", "Claim p50 ms", "Claim p99 ms");
         for (String name : List.of("work0-1x5", "work0-2x5", "work0-4x5", "work20-1x5", "work20-4x5", "work20-8x5", "work200-4x5")) {
             int sleep = Integer.parseInt(name.substring(4, name.indexOf('-')));

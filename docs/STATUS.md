@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W8.6 (the dashboard in a small window)   Last updated: 2026-12-29
+Project: TaskRelay   Step: W8.7 (a fix in the benchmark's own check)   Last updated: 2026-12-31
 
 ## Checkpoint gates
 
@@ -64,7 +64,8 @@ Project: TaskRelay   Step: W8.6 (the dashboard in a small window)   Last updated
 | W8.4 | `perf(vacuum): clean the claim's index after 20,000 dead rows, however large the table is` (not in the plan) | done |
 | W8.5 | `fix(compose): enough memory for PostgreSQL with a large table` (not in the plan) | done |
 | W8.6 | `fix(obs): panel titles that fit a small window` (not in the plan) | done |
-| W8 | the benchmark on my laptop, README, DECISIONS and SCALING, the clip; tag `v1.0` | next |
+| W8.7 | `fix(bench): a waiting retry isn't a lost job, and the statistics cover only the window` (not in the plan) | done |
+| W8 | the results from my laptop, README, DECISIONS and SCALING, the clip; tag `v1.0` | next |
 
 ## Checks run
 
@@ -324,13 +325,17 @@ Project: TaskRelay   Step: W8.6 (the dashboard in a small window)   Last updated
 | 2026-12-29 | Build sandbox | W8.6: mutants of week 8 | 26 of 31 caught. The five others change nothing: four leave out the status beside the token, which a CHECK ties to it, and one looks for the text of the plain claim in the keyed one. Three survived at first: the report could have forgotten lost jobs or violations, because the test had both at once, and a percentile that is one too low went unnoticed |
 | 2026-12-29 | Build sandbox | W8.6: `scripts/chaos.sh` with its defaults, 100,000 jobs | clean: 20 kills hit 89 running jobs, 100,000 effects for 100,000 jobs, 156 attempts `lease_expired`, thirteen queries without a violation, 287 s |
 | 2026-12-29 | Build sandbox | W8.6: `./mvnw verify` in a clean folder with an empty Maven cache | 833 tests green in 6 min 44 s |
+| 2026-12-31 | GitHub | W8.1 to W8.6: `ci` #39 to #44, and `nightly-chaos` #9 and #10 in between | green, all eight. `ci` took 4 min 43 s to 5 min 13 s |
+| 2026-12-31 | Build sandbox | W8.7: why the benchmark on my laptop called one job lost in one of the runs in which claims wait for locked rows | the job is there, queued, after one attempt that failed. With sixteen claimers that wait and each commit slowed down by 2 ms, it happened here too, once in 110 s: a `complete` waited for a claim that waited for others, was cancelled after 5 s, and its work was rolled back. No deadlock was involved. Sampled for 40 s, claims waited for claims, and completions for claims that waited themselves; with `SKIP LOCKED` the few completions that waited did so for a claim that was just committing |
+| 2026-12-31 | Build sandbox | W8.7: damage done just before the checks (`--sabotage`): a failed attempt whose job waits, a job deleted, one that ended dead, one that still runs | the first isn't lost, and the exit code is 0. The three others are, and it's 1. The failed attempt is reported by itself, with its error |
+| 2026-12-31 | Build sandbox | W8.7: how often `complete` ran for each job in the window, before and after | before, on my laptop, 1.03 to 1.07 times, because PostgreSQL's statistics began a little before the 20 s of the window and were read a little after them. Now 1.00 |
 
 ## This step
 
-Done:      The benchmark, what it has found in the product (three changes), and a dashboard whose titles fit.
-Next:      the benchmark and `scripts/chaos.sh` on my laptop. Then README, DECISIONS, SCALING and the clip, and `v1.0`.
+Done:      The benchmark ran on my laptop with the code of W8.6. One of its checks was wrong, and that's fixed.
+Next:      the results go into docs/benchmarks/. Then README, DECISIONS, SCALING and the clip, and `v1.0`.
 Blocked:   Nothing.
-Not run yet: the benchmark on my laptop, and CI with week 8.
+Not run yet: CI with this step.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
            concurrency limits per type, LedgerCore's webhooks on TaskRelay). Claiming ahead isn't in the benchmark, because the
            product doesn't do it.

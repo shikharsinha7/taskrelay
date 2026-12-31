@@ -83,6 +83,20 @@ class BenchmarkToolsTest {
         assertThat(report()).isEqualTo(1);
     }
 
+    /** The queue is there for these, so the result is right. But no handler of the benchmark fails on purpose. */
+    @Test
+    void anAttemptThatFailedIsToldButIsNoWrongResult() throws Exception {
+        run("waiting-16x1", 1, "failed_attempts|0");
+        run("waiting-16x1", 2, "failed_attempts|3");
+        run("waiting-16x1", 3); // from before the script counted them
+
+        assertThat(report()).isZero();
+
+        assertThat(results()).contains("tried again or wait for that (`runs/*.failures` say why): waiting-16x1, round 2: 3.");
+        assertThat(java("Report", "line", folder.resolve("runs/waiting-16x1.2.csv").toString())).containsExactly("0 lost, 0 twice, 0 violations, 3 failed attempts");
+        assertThat(java("Report", "line", folder.resolve("runs/waiting-16x1.1.csv").toString())).containsExactly("0 lost, 0 twice, 0 violations");
+    }
+
     @Test
     void aRunThatNeverAskedWhetherItWasRightIsWrong() throws Exception {
         Files.writeString(folder.resolve("runs/work0-1x5.1.csv"), "jobs_per_s|5000\n");
