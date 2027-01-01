@@ -1,6 +1,6 @@
 # STATUS  (updated at every step)
 
-Project: TaskRelay   Step: W8.8 (the benchmark's results from my laptop)   Last updated: 2026-12-31
+Project: TaskRelay   Step: W8.9 (README, DECISIONS, SCALING)   Last updated: 2026-12-31
 
 ## Checkpoint gates
 
@@ -10,8 +10,8 @@ Project: TaskRelay   Step: W8.8 (the benchmark's results from my laptop)   Last 
 - [x] Invariant queries green on CI (runs #13 to #17), and each one seen failing on planted damage
 - [x] Mutation checks: 11 of 11 mutants behave as the table in design.md says, after two of its cells were corrected
 - [x] Chaos run with real `SIGKILL`s clean on my laptop (100,000 jobs)
-- [ ] Benchmark table filled with my own laptop runs (date, config)
-- [ ] README + diagram + failure table + DECISIONS.md + SCALING.md
+- [x] Benchmark table filled with my own laptop runs (date, config)
+- [x] README + diagram + failure table + DECISIONS.md + SCALING.md
 - [ ] 60-second demo clip
 - [ ] I can answer every question in the interview kit without notes
 
@@ -66,7 +66,8 @@ Project: TaskRelay   Step: W8.8 (the benchmark's results from my laptop)   Last 
 | W8.6 | `fix(obs): panel titles that fit a small window` (not in the plan) | done |
 | W8.7 | `fix(bench): a waiting retry isn't a lost job, and the statistics cover only the window` (not in the plan) | done |
 | W8.8 | `perf: benchmark results from my laptop` | done |
-| W8 | README, DECISIONS and SCALING, the clip; tag `v1.0` | next |
+| W8.9 | `docs: README with diagram, failure table and benchmarks; DECISIONS and SCALING` | done |
+| W8 | the clip; tag `v1.0` | next |
 
 ## Checks run
 
@@ -334,13 +335,16 @@ Project: TaskRelay   Step: W8.8 (the benchmark's results from my laptop)   Last 
 | 2026-12-31 | My laptop | W8.6 (`373b55b`): `scripts/chaos.sh --fresh` with its defaults, seed 381319426 | clean. 20 kills hit 78 running jobs, 15 more workers died of the poison pills, 142 attempts `lease_expired`, 100,000 effects for 100,000 jobs, 5 pills dead, thirteen queries without a violation, 281 s |
 | 2026-12-31 | My laptop | W8.6 (`373b55b`): `scripts/bench.sh`, three rounds | 61 of 66 runs, then the time was up. 2,150,901 jobs, no effect twice. It says "1 lost" and "1 violation", and both are wrong: the job was waiting for its second attempt (W8.7). All of it is in [benchmarks](benchmarks/README.md) |
 | 2026-12-31 | Build sandbox | W8.8: my laptop's results, round by round | the second round was the slowest. The same statement took about twice as long as in the first one, with the same pages. So the medians of a row with two runs and one with three can't be compared with each other, and [benchmarks](benchmarks/README.md) has them side by side |
+| 2026-12-31 | Build sandbox | W8.9: every number from my laptop in README, DECISIONS and SCALING | computed again from `results.csv` and compared by a script. Every test and every link that the documents name exists |
+| 2026-12-31 | Build sandbox | W8.9: the README's Java example against the core, and its commands against a fresh stack | it compiles, and they do what the README says |
+| 2026-12-31 | Build sandbox | W8.9: how much space a finished job takes: 100,000 with a small payload, after a vacuum | 349 bytes in `jobs` and 197 in `job_attempts`, indexes included |
 
 ## This step
 
-Done:      The results from my laptop are in docs/benchmarks/, with a note on how to read them.
-Next:      README, DECISIONS and SCALING. Then the clip, and `v1.0`.
+Done:      The README with the diagram, the failure table and the numbers from my laptop, DECISIONS and SCALING.
+Next:      the 60-second clip and the picture of the dashboard, then `v1.0`.
 Blocked:   Nothing.
-Not run yet: the last five runs of the third round, and CI with W8.7 and W8.8.
+Not run yet: the last five runs of the third round, and CI with W8.7 to W8.9.
 Cut/deferred (and why): The Stretch tier is out of scope for v1.0 (`LISTEN/NOTIFY`, batch enqueue, weighted queues,
            concurrency limits per type, LedgerCore's webhooks on TaskRelay). Claiming ahead isn't in the benchmark, because the
            product doesn't do it.

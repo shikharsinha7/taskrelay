@@ -1,8 +1,8 @@
 # TaskRelay design
 
 This document covers the Core and Then tiers (v1.0). It was settled before implementation started (step P1 of the
-plan). When a later step changes something here, this file is updated in the same commit and the reason goes into
-`DECISIONS.md`.
+plan). When a later step changed something, this file was updated in the same commit, with the reason. The trade-offs in
+short, each with its evidence, are in [DECISIONS.md](../DECISIONS.md).
 
 ## 1. The problem
 
@@ -25,7 +25,8 @@ job, and deliberately broken copies of the SQL that the tests have to catch.
 - Workers in other languages, and databases other than PostgreSQL.
 - Users and tenants. The API is infrastructure behind one static token.
 - A user interface. Grafana shows the state; the API changes it.
-- Rate limits per job type, fairness between tenants, more than one database. `SCALING.md` says what would change.
+- Rate limits per job type, fairness between tenants, more than one database. [SCALING.md](../SCALING.md) says what would
+  change.
 - The Stretch tier of the plan: `LISTEN/NOTIFY` wake-up, a batch enqueue endpoint, weighted queues, concurrency limits
   per type, and running LedgerCore's webhook deliveries on TaskRelay.
 
@@ -1279,8 +1280,8 @@ and long everywhere else, so a slow machine can't expire one by accident.
 ## 9. Open questions
 
 - **How often to heartbeat.** A third of the lease allows two failures in a row. Every heartbeat is a write to an
-  indexed column. In the build sandbox one costs 0.2 ms of CPU time in PostgreSQL and 400 bytes of WAL, and
-  `scripts/bench.sh` measures it anywhere. With the default lease of 30 s, a thousand running jobs send a hundred a
+  indexed column. On my laptop one costs 0.3 ms of CPU time in PostgreSQL and less than 400 bytes of WAL
+  ([benchmarks](benchmarks/README.md)). With the default lease of 30 s, a thousand running jobs send a hundred a
   second. One statement for all jobs of a worker would be cheaper, and isn't needed at that number.
 - **Polling or `LISTEN/NOTIFY`.** Polling is always correct and adds up to a second when idle. A wake-up on top of it is
-  Stretch.
+  Stretch. On my laptop a job waited 53 ms at the median until a worker looked, at 100 jobs a second.
