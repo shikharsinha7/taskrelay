@@ -1,0 +1,15 @@
+date: 2026-12-31 12:26:44 UTC
+commit: 373b55b6a1b745f4ce3038a48ad058f9fd237008
+settings: WARM=12 WINDOW=20 BLOAT=100 seconds, 3 rounds
+cpu: 12th Gen Intel(R) Core(TM) i7-1260P, 6 CPUs visible here
+memory: 7.8 GiB
+kernel: Linux 6.18.33.1-microsoft-standard-WSL2
+WSL version: 2.7.8.0
+power: plugged in
+docker: 29.6.2, Docker Desktop, 6 CPUs, 8327913472 bytes of memory, cgroup v2
+limits: PostgreSQL 2000000000 billionths of a CPU and 1610612736 bytes. A worker has no limit of CPUs, 320 MB, and a heap of 192 MB
+postgres: autovacuum_naptime=10s, fsync=on, idle_in_transaction_session_timeout=1min, jit=on, max_connections=200, max_wal_size=1GB, server_version=16.16 (Debian 16.16-1.pgdg13+1), shared_buffers=256MB, shared_preload_libraries=pg_stat_statements, synchronous_commit=on, track_wal_io_timing=on
+jobs table: fillfactor=90, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=20000, vacuum_index_cleanup=on
+jvm: OpenJDK Runtime Environment Temurin-25.0.5.1+2 (build 25.0.5.1+2-LTS)
+off: the purge. on: the look at the queue for the metrics, every 5 s, by the API's process
+load generator: on the same machine

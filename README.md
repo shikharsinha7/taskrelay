@@ -7,8 +7,8 @@ effect applied exactly once.
 [![ci](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml/badge.svg)](https://github.com/shikharsinha7/taskrelay/actions/workflows/ci.yml)
 [![nightly chaos](https://github.com/shikharsinha7/taskrelay/actions/workflows/nightly.yml/badge.svg)](https://github.com/shikharsinha7/taskrelay/actions/workflows/nightly.yml)
 
-**Status: after `v0.1-core`, on the way to `v1.0`.** The queue works, and so does cron, and there's a dashboard. There's
-a benchmark too, but its numbers from my laptop are still to come. On my laptop, `scripts/chaos.sh` killed a busy worker
+**Status: after `v0.1-core`, on the way to `v1.0`.** The queue works, and so does cron, and there's a dashboard and a
+[benchmark with numbers from my laptop](docs/benchmarks/README.md). On my laptop, `scripts/chaos.sh` killed a busy worker
 container with `SIGKILL` 20 times while four of them worked through 100,000 jobs. Afterwards no job was missing or
 stuck, and no effect was applied twice ([the numbers](#kill-it-at-random)).
 
